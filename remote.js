@@ -127,8 +127,15 @@ function webClean(c) {
     on: c.on === true,
     port: port >= 1024 && port <= 65535 ? port : WEB_DEFAULT_PORT,
     salt: typeof c.salt === 'string' && /^[0-9a-f]{32}$/.test(c.salt) ? c.salt : '',
-    hash: typeof c.hash === 'string' && /^[0-9a-f]{64}$/.test(c.hash) ? c.hash : ''
+    hash: typeof c.hash === 'string' && /^[0-9a-f]{64}$/.test(c.hash) ? c.hash : '',
+    remember: webCleanRemember(c.remember)
   };
+}
+// "Remember me" sign-ins: only a fingerprint of each sign-in token is kept (never the token itself), with the time it stops working
+function webCleanRemember(r) {
+  const out = {}; if (!r || typeof r !== 'object') return out;
+  Object.keys(r).slice(0, 40).forEach((k) => { if (/^[0-9a-f]{64}$/.test(k) && Number.isFinite(r[k]) && r[k] > Date.now()) out[k] = r[k]; });
+  return out;
 }
 function webUrls(port) {
   const out = [];
@@ -149,7 +156,8 @@ function createWebAccess(o) {
   const sessions = new Map();           // token -> expiry time
   const fails = new Map();              // ip -> { n, first, until }
   let globalFails = { n: 0, first: 0, until: 0 };
-  const SESSION_MS = 12 * 3600000, MAX_SESSIONS = 50;
+  const SESSION_MS = 12 * 3600000, REMEMBER_MS = 30 * 86400000, MAX_SESSIONS = 50, MAX_REMEMBER = 20;
+  const fp = (t) => crypto.createHash('sha256').update(t).digest('hex');
 
   function persist() {
     try {
@@ -165,7 +173,11 @@ function createWebAccess(o) {
     const a = Buffer.from(hashOf(pin, cfg.salt), 'hex'), b = Buffer.from(cfg.hash, 'hex');
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
-  function prune() { const now = Date.now(); sessions.forEach((exp, t) => { if (exp < now) sessions.delete(t); }); }
+  function prune() {
+    const now = Date.now(); sessions.forEach((exp, t) => { if (exp < now) sessions.delete(t); });
+    let changed = false; Object.keys(cfg.remember).forEach((k) => { if (cfg.remember[k] < now) { delete cfg.remember[k]; changed = true; } });
+    if (changed) persist();
+  }
   function lockLeft(ip) {
     const now = Date.now(), f = fails.get(ip);
     if (globalFails.until > now) return globalFails.until - now;
@@ -182,7 +194,13 @@ function createWebAccess(o) {
     globalFails.n++; if (globalFails.n >= 60) globalFails.until = now + 900000;
   }
   function cookieOf(req) { const m = /(?:^|;\s*)dh_sid=([0-9a-f]{64})/.exec(req.headers.cookie || ''); return m ? m[1] : ''; }
-  function authed(req) { const t = cookieOf(req); const exp = t && sessions.get(t); return !!exp && exp > Date.now(); }
+  function authed(req) {
+    const t = cookieOf(req); if (!t) return false;
+    const exp = sessions.get(t); if (exp && exp > Date.now()) return true;
+    const rem = cfg.remember[fp(t)];                                   // remembered on this device: still valid after the program restarted
+    if (rem && rem > Date.now()) { sessions.set(t, rem); return true; }
+    return false;
+  }
 
   function send(res, code, type, body, extra) {
     const h = Object.assign({
@@ -208,20 +226,25 @@ function createWebAccess(o) {
       req.on('data', (c) => { body += c; if (body.length > 2048) { over = true; req.destroy(); } });
       req.on('end', () => {
         if (over) return;
-        let pin = ''; try { pin = String(JSON.parse(body).code || ''); } catch (e) { /* empty */ }
+        let pin = '', remember = false; try { const j = JSON.parse(body); pin = String(j.code || ''); remember = j.remember === true; } catch (e) { /* empty */ }
         if (pin && pin.length <= 200 && pinOk(pin)) {
           prune(); if (sessions.size >= MAX_SESSIONS) sessions.clear();
           const t = crypto.randomBytes(32).toString('hex');
-          sessions.set(t, Date.now() + SESSION_MS); lastLogin = Date.now();
+          const life = remember ? REMEMBER_MS : SESSION_MS;
+          sessions.set(t, Date.now() + life); lastLogin = Date.now();
+          if (remember) {
+            const keys = Object.keys(cfg.remember); if (keys.length >= MAX_REMEMBER) keys.sort((a, b) => cfg.remember[a] - cfg.remember[b]).slice(0, keys.length - MAX_REMEMBER + 1).forEach((k) => { delete cfg.remember[k]; });
+            cfg.remember[fp(t)] = Date.now() + life; persist();
+          }
           fails.delete(ip);
-          return json(res, 200, { ok: true }, { 'Set-Cookie': 'dh_sid=' + t + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + (SESSION_MS / 1000) });
+          return json(res, 200, { ok: true, remembered: remember }, { 'Set-Cookie': 'dh_sid=' + t + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + Math.round(life / 1000) });
         }
         noteFail(ip);
         return json(res, 401, { error: 'That access code is not right.' });
       });
       return;
     }
-    if (p === '/api/logout' && req.method === 'POST') { const t = cookieOf(req); if (t) sessions.delete(t); return json(res, 200, { ok: true }, { 'Set-Cookie': 'dh_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' }); }
+    if (p === '/api/logout' && req.method === 'POST') { const t = cookieOf(req); if (t) { sessions.delete(t); if (cfg.remember[fp(t)]) { delete cfg.remember[fp(t)]; persist(); } } return json(res, 200, { ok: true }, { 'Set-Cookie': 'dh_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' }); }
     if (req.method === 'GET' && p === '/api/health') return json(res, 200, { ok: true });
     if (!p.startsWith('/api/')) return json(res, 404, { error: 'Not found' });
     // Actions exist only where the program that owns this server hands them over (the Docker version); the desktop page is view only.
@@ -294,10 +317,10 @@ function createWebAccess(o) {
       code = String(code == null ? '' : code);
       if (code.length < 6) return { ok: false, error: 'The access code needs at least 6 characters.' };
       if (code.length > 64) return { ok: false, error: 'The access code can be at most 64 characters.' };
-      cfg.salt = crypto.randomBytes(16).toString('hex'); cfg.hash = hashOf(code, cfg.salt); persist(); sessions.clear();
+      cfg.salt = crypto.randomBytes(16).toString('hex'); cfg.hash = hashOf(code, cfg.salt); cfg.remember = {}; persist(); sessions.clear();
       return Object.assign({ ok: true }, status());
     },
-    signOutAll() { sessions.clear(); return status(); },
+    signOutAll() { sessions.clear(); if (Object.keys(cfg.remember).length) { cfg.remember = {}; persist(); } return status(); },
     autoStart() { return cfg.on && cfg.hash ? start() : Promise.resolve(status()); }
   };
 }
@@ -461,7 +484,7 @@ function webCleanSnapshot(s) {
   (Array.isArray(s.devices) ? s.devices : []).slice(0, 1500).forEach((d) => {
     if (!d || typeof d !== 'object' || !d.key) return;
     out.devices.push({
-      key: str(d.key, 80), name: str(d.name, 80), label: str(d.label, 60), ip: str(d.ip, 45), mac: str(d.mac, 17), vendor: str(d.vendor, 60), os: str(d.os, 40), group: str(d.group, 30),
+      key: str(d.key, 80), name: str(d.name, 80), label: str(d.label, 60), ip: str(d.ip, 45), mac: str(d.mac, 17), vendor: str(d.vendor, 60), os: str(d.os, 40), osId: /^(router|windows|linux|apple|android|iot|console|printer|network|switch|unknown)$/.test(d.osId) ? d.osId : '', group: str(d.group, 30),
       online: d.online !== false, isRouter: d.isRouter === true, self: d.self === true, x: num(d.x), z: num(d.z),
       lastSeen: Number.isFinite(d.lastSeen) ? d.lastSeen : null, onlineSince: Number.isFinite(d.onlineSince) ? d.onlineSince : null,
       ports: (Array.isArray(d.ports) ? d.ports : []).slice(0, 16).filter((p) => p && Number.isInteger(p.port)).map((p) => ({ port: p.port, service: str(p.service, 30) })),
@@ -486,6 +509,7 @@ const WEB_HTML = String.raw`<!doctype html>
     <h1>Dashboard Hub</h1>
     <p class="dim">Enter the access code you set in Dashboard Hub (Settings, Phone and browser access).</p>
     <input id="code" type="password" placeholder="Access code" autocomplete="current-password" required>
+    <label class="chk"><input id="remember" type="checkbox"> Remember me on this device (30 days)</label>
     <button type="submit" class="primary">Sign in</button>
     <p id="loginMsg" class="bad"></p>
   </form>
@@ -507,12 +531,12 @@ const WEB_HTML = String.raw`<!doctype html>
       <div id="mapDetail" class="card" hidden></div>
     </div>
     <div id="t-devices" hidden>
-      <div class="bar"><input id="q" type="search" placeholder="Search name, address, maker"><span id="chips"><button data-f="all" class="on">All</button><button data-f="on">Online</button><button data-f="off">Offline</button></span></div>
+      <div class="bar"><input id="q" type="search" placeholder="Search name, address, maker"><select id="devSort" aria-label="Sort the list"><option value="default">Sort: online first</option><option value="az">Alphabetical (A-Z)</option><option value="za">Alphabetical (Z-A)</option><option value="num">Numerical (address low-high)</option><option value="rev">Numerical (address high-low)</option></select><span id="chips"><button data-f="all" class="on">All</button><button data-f="on">Online</button><button data-f="off">Offline</button></span></div>
       <div id="devList"></div>
     </div>
     <div id="t-settings" hidden></div>
     <div id="t-uptime" hidden>
-      <div class="bar"><select id="range"><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
+      <div class="bar"><select id="upSort" aria-label="Sort the list"><option value="default">Sort: most drops first</option><option value="az">Alphabetical (A-Z)</option><option value="za">Alphabetical (Z-A)</option><option value="num">Numerical (address low-high)</option><option value="rev">Numerical (address high-low)</option></select><select id="range"><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
       <label class="chk"><input id="brief" type="checkbox"> show very short drops</label></div>
       <p id="upSum" class="dim"></p>
       <div id="upDev"></div>
@@ -561,7 +585,7 @@ canvas#map{width:100%;height:62vh;min-height:320px;background:var(--panel);borde
 .loghead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:18px}
 .loghead h2{margin:0}
 .line{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
-.chk{font-size:14px;display:flex;gap:8px;align-items:center;justify-content:flex-start;text-align:left}.chk input,#t-settings .chk input,#t-devices .chk input{padding:0;width:auto;flex:none;margin:0}
+.chk{font-size:14px;display:flex;gap:8px;align-items:center;justify-content:flex-start;text-align:left}.chk input,#t-settings .chk input,#t-devices .chk input,#loginForm .chk input{padding:0;width:auto;flex:none;margin:0}
 h2{font-size:16px;margin:16px 0 8px}
 .sl{display:block;margin-top:10px}.sl span{display:block;font-size:13px;margin-bottom:4px}.sl select,#t-settings input{width:100%}
 .prow{display:grid;grid-template-columns:1fr;gap:6px;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--line)}
@@ -570,7 +594,7 @@ h2{font-size:16px;margin:16px 0 8px}
 const WEB_JS = String.raw`(function () {
 'use strict';
 var $ = function (id) { return document.getElementById(id); };
-var S = { tab: 'panels', snap: null, filter: 'all', q: '', sel: null, view: null, openDev: {}, timer: null, lastUp: null };
+var S = { tab: 'panels', snap: null, filter: 'all', q: '', sel: null, view: null, openDev: {}, timer: null, lastUp: null, sortDev: 'default', sortUp: 'default' };
 function el(t, c, x) { var e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; }
 function api(p, opt) {
   opt = opt || {}; opt.credentials = 'same-origin';
@@ -593,7 +617,7 @@ function showApp() { fixHeader(); $('login').hidden = true; $('app').hidden = fa
 
 $('loginForm').addEventListener('submit', function (e) {
   e.preventDefault();
-  api('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: $('code').value }) }).then(function (r) {
+  api('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: $('code').value, remember: $('remember').checked }) }).then(function (r) {
     if (r.ok) { $('code').value = ''; $('loginMsg').textContent = ''; load(); } else $('loginMsg').textContent = r.error || 'Could not sign in.';
   }).catch(function () { $('loginMsg').textContent = 'Could not reach Dashboard Hub.'; });
 });
@@ -869,6 +893,27 @@ function manageBox() {
   box.appendChild(ign);
   return box;
 }
+/* ---------- sorting (Devices and Uptime lists) ---------- */
+function ipNum(ip) { var m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip || ''); return m ? (+m[1]) * 16777216 + (+m[2]) * 65536 + (+m[3]) * 256 + (+m[4]) : -1; }
+function isIpText(t) { return /^\d+\.\d+\.\d+\.\d+$/.test(t || ''); }
+// mode: az / za (by name; machines that only have an address come last) or num / rev (by address, numerically). Returns a comparer.
+function sortCmp(mode, nameOf, ipOf) {
+  var sign = (mode === 'za' || mode === 'rev') ? -1 : 1;
+  function byIp(a, b) { var x = ipNum(ipOf(a)), y = ipNum(ipOf(b)); if (x < 0 && y >= 0) return 1; if (y < 0 && x >= 0) return -1; return x < y ? -1 : x > y ? 1 : 0; }
+  function byName(a, b) { return String(nameOf(a)).toLowerCase().localeCompare(String(nameOf(b)).toLowerCase(), undefined, { numeric: true }); }
+  if (mode === 'num' || mode === 'rev') return function (a, b) { return sign * byIp(a, b) || byName(a, b); };
+  return function (a, b) {
+    var an = !isIpText(nameOf(a)), bn = !isIpText(nameOf(b));
+    if (an !== bn) return an ? -1 : 1;
+    return an ? sign * byName(a, b) : sign * byIp(a, b);
+  };
+}
+function loadSort(key) { try { var v = localStorage.getItem(key); return /^(default|az|za|num|rev)$/.test(v || '') ? v : 'default'; } catch (e) { return 'default'; } }
+function saveSort(key, v) { try { localStorage.setItem(key, v); } catch (e) { /* not remembered */ } }
+S.sortDev = loadSort('dh-sort-dev'); S.sortUp = loadSort('dh-sort-up');
+$('devSort').value = S.sortDev; $('upSort').value = S.sortUp;
+$('devSort').addEventListener('change', function () { S.sortDev = $('devSort').value; saveSort('dh-sort-dev', S.sortDev); drawDevices(); });
+$('upSort').addEventListener('change', function () { S.sortUp = $('upSort').value; saveSort('dh-sort-up', S.sortUp); drawUptime(); });
 function drawDevices() {
   var box = $('devList'); box.textContent = '';
   var s = S.snap; if (!s) return;
@@ -878,7 +923,9 @@ function drawDevices() {
     if (S.filter === 'off' && d.online) return false;
     if (!q) return true;
     return (devName(d) + ' ' + (d.ip || '') + ' ' + (d.mac || '') + ' ' + (d.vendor || '') + ' ' + (d.group || '')).toLowerCase().indexOf(q) >= 0;
-  }).sort(function (a, b) { return (a.online ? 1 : 0) - (b.online ? 1 : 0) || devName(a).toLowerCase().localeCompare(devName(b).toLowerCase()); });
+  });
+  if (S.sortDev === 'default') list.sort(function (a, b) { return (a.online ? 1 : 0) - (b.online ? 1 : 0) || devName(a).toLowerCase().localeCompare(devName(b).toLowerCase()); });
+  else list.sort(sortCmp(S.sortDev, devName, function (d) { return d.ip; }));
   var on = s.devices.filter(function (d) { return d.online; }).length;
   var head = el('p', 'dim', on + ' online, ' + (s.devices.length - on) + ' offline, ' + s.devices.length + ' in total'); box.appendChild(head);
   list.forEach(function (d) {
@@ -981,6 +1028,33 @@ function groupList() {
     return { name: n, cx: cx, cz: cz, r: Math.min(Math.max(r + 1.6, 2.2), 400), hue: h };
   });
 }
+// Device kinds and their colours: the same as Dashboard Hub Desktop
+var OS_COL = { router: '#06b6d4', windows: '#3b82f6', linux: '#22c55e', apple: '#d1d5db', android: '#84cc16', iot: '#f97316', console: '#f43f5e', printer: '#f472b6', network: '#a855f7', switch: '#eab308', unknown: '#6b7280' };
+var OS_NAME = { router: 'Router', windows: 'Windows', linux: 'Linux / Unix', apple: 'Apple (macOS / iOS)', android: 'Android', iot: 'IoT / smart device', console: 'Game console', printer: 'Printer', network: 'Router / network device', switch: 'Switch', unknown: 'Unknown' };
+function osOf(d) {
+  if (d.isRouter) return 'router';
+  if (d.osId && OS_COL[d.osId]) return d.osId;
+  var t = String(d.os || '').toLowerCase();      // an older Desktop only sends the written name
+  if (/windows/.test(t)) return 'windows'; if (/linux|unix/.test(t)) return 'linux'; if (/apple|mac|ios/.test(t)) return 'apple'; if (/android/.test(t)) return 'android';
+  if (/iot|smart/.test(t)) return 'iot'; if (/console/.test(t)) return 'console'; if (/printer/.test(t)) return 'printer'; if (/switch/.test(t)) return 'switch'; if (/router|network/.test(t)) return 'network';
+  return 'unknown';
+}
+function osColor(d) { return OS_COL[osOf(d)]; }
+// The floating name card above a machine, drawn exactly like the one on Desktop (name, address, kind) on a 512 x 176 card scaled to fit
+function drawCard(lines, cx, cy, w, dim, sel) {
+  var sc = w / 512, c = ctx;
+  c.save(); c.translate(cx - w / 2, cy - 88 * sc); c.scale(sc, sc);
+  var r = 22; c.fillStyle = 'rgba(11,13,17,0.78)'; c.beginPath();
+  c.moveTo(r, 4); c.lineTo(508 - r, 4); c.quadraticCurveTo(508, 4, 508, r); c.lineTo(508, 172 - r); c.quadraticCurveTo(508, 172, 508 - r, 172);
+  c.lineTo(r, 172); c.quadraticCurveTo(4, 172, 4, 172 - r); c.lineTo(4, r); c.quadraticCurveTo(4, 4, r, 4); c.closePath(); c.fill();
+  if (sel) { c.lineWidth = 8; c.strokeStyle = css('--accent'); c.stroke(); }
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  function fit(t, font, max) { c.font = font; var o = t; while (c.measureText(o).width > max && o.length > 3) o = o.slice(0, -2); return o === t ? t : o.replace(/\s+$/, '') + '\u2026'; }
+  c.fillStyle = dim ? '#8a93a5' : '#ffffff'; c.fillText(fit(lines[0], 'bold 54px "Segoe UI", system-ui, sans-serif', 480), 256, 48);
+  c.fillStyle = dim ? '#6f788a' : '#8db8ff'; c.fillText(fit(lines[1], '44px Consolas, "DejaVu Sans Mono", monospace', 480), 256, 98);
+  c.fillStyle = '#8a93a5'; c.fillText(fit(lines[2], '32px "Segoe UI", system-ui, sans-serif', 480), 256, 143);
+  c.restore(); c.textBaseline = 'alphabetic';
+}
 function pill(txt, x, y, font, fg) {
   ctx.font = font; var w = ctx.measureText(txt).width + 14;
   ctx.fillStyle = 'rgba(8,12,20,0.78)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x - w / 2, y - 12, w, 22, 8); else ctx.rect(x - w / 2, y - 12, w, 22); ctx.fill();
@@ -1016,7 +1090,7 @@ function paint3() {
   var order = pts.slice().sort(function (a, b) { var d = Math.hypot(b.x - camX, b.z - camZ) - Math.hypot(a.x - camX, a.z - camZ); return Math.abs(d) > 1e-6 ? d : (a.d.key < b.d.key ? -1 : 1); });
   ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.lineJoin = 'round';
   order.forEach(function (p) {
-    var d = p.d, sc = d.isRouter ? 1.5 : 1, hw = 1.6 * sc, hh = 2 * sc, hd = 1 * sc, base = d.online ? good : bad;
+    var d = p.d, sc = d.isRouter ? 1.5 : 1, hw = 1.6 * sc, hh = 2 * sc, hd = 1 * sc, base = osColor(d);
     function V(sx, sy2, sz) { return proj3(p.x + sx * hw, sy2 * hh, p.z + sz * hd); }
     function face(vs, col) { ctx.beginPath(); vs.forEach(function (v, i) { if (i) ctx.lineTo(v.x, v.y); else ctx.moveTo(v.x, v.y); }); ctx.closePath(); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.stroke(); }
     var v = { a: V(-1, 0, -1), b: V(1, 0, -1), c: V(1, 0, 1), d: V(-1, 0, 1), e: V(-1, 1, -1), f: V(1, 1, -1), g: V(1, 1, 1), h: V(-1, 1, 1) };
@@ -1027,24 +1101,19 @@ function paint3() {
     face([v.e, v.f, v.g, v.h], shade(base, 1.1));                           // top
     if (d.self || (S.sel && S.sel === d.key)) { ctx.lineWidth = 3; ctx.strokeStyle = acc; ctx.beginPath(); [v.e, v.f, v.g, v.h].forEach(function (q, i) { if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); }); ctx.closePath(); ctx.stroke(); }
   });
-  // Names go on top of all the boxes. The router, this machine and the selected one always get theirs; the rest (nearest first) get theirs unless it would land on another name, so zooming in shows more of them.
-  var placed = [], bgc = css('--bg') || '#111', zl = size(), prevL = S.lab3 || {}, nowL = {}, shown = [];
-  groups.forEach(function (g) { var q = proj3(g.cx, 0, g.cz + g.r); placed.push(pill(g.name, q.x, q.y + 4, 'bold 14px system-ui, sans-serif', '#fff')); });
-  ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center';
-  var tier = function (p) { return (p.d.isRouter || p.d.self || S.sel === p.d.key) ? 2 : (prevL[p.d.key] ? 1 : 0); };
-  var dist = function (p) { return Math.hypot(p.x - camX, p.z - camZ); };
-  var cands = pts.slice().sort(function (a, b) { var t = tier(b) - tier(a); if (t) return t; var d = dist(a) - dist(b); if (Math.abs(d) > 1e-6) return d; return a.d.key < b.d.key ? -1 : 1; });
-  ctx.lineWidth = 3; ctx.strokeStyle = bgc; ctx.globalAlpha = 1;
-  cands.forEach(function (p) {
-    var d = p.d, lp = proj3(p.x, 0, p.z), nm = devName(d); if (nm.length > 18) nm = nm.slice(0, 17) + '\u2026';
-    var w = ctx.measureText(nm).width, box = { l: lp.x - w / 2 - 3, r: lp.x + w / 2 + 3, t: lp.y + 2, b: lp.y + 19 };
-    var must = d.isRouter || d.self || S.sel === d.key;
-    if (!must && (box.r < 0 || box.l > zl.w || box.b < 0 || box.t > zl.h)) return;
-    if (!must && placed.some(function (q) { return box.l < q.r && box.r > q.l && box.t < q.b && box.b > q.t; })) return;
-    placed.push(box); nowL[d.key] = 1; shown.push(nm);
-    ctx.strokeText(nm, lp.x, lp.y + 14); ctx.fillStyle = text; ctx.fillText(nm, lp.x, lp.y + 14);
+  // Floating name cards above every machine (name, address, kind), like Dashboard Hub Desktop: they scale with the zoom, the farthest are drawn first, the selected one last.
+  var shown = [], cards = {};
+  groups.forEach(function (g) { var q = proj3(g.cx, 0, g.cz + g.r); pill(g.name, q.x, q.y + 4, 'bold 14px system-ui, sans-serif', '#fff'); });
+  var camD = function (p) { return Math.hypot(p.x - camX, p.z - camZ); };
+  var cardOrder = pts.slice().sort(function (a, b) { var sa = S.sel === a.d.key ? 1 : 0, sb = S.sel === b.d.key ? 1 : 0; if (sa !== sb) return sa - sb; var d = camD(b) - camD(a); return Math.abs(d) > 1e-6 ? d : (a.d.key < b.d.key ? -1 : 1); });
+  cardOrder.forEach(function (p) {
+    var d = p.d, sc = d.isRouter ? 1.5 : 1, q = proj3(p.x, 2 * sc + 0.4 + 1.8, p.z), w = 10.5 * q.k;
+    if (q.x + w / 2 < 0 || q.x - w / 2 > z.w || q.y + w < 0 || q.y - w > z.h) return;
+    var nm = devName(d), os = osOf(d), kind = (d.self ? 'this computer \u00b7 ' : '') + OS_NAME[os] + (d.online ? '' : ' \u00b7 offline');
+    drawCard([nm, d.ip || '', kind], q.x, q.y, w, !d.online, S.sel === d.key);
+    cards[d.key] = { l: q.x - w / 2, r: q.x + w / 2, t: q.y - w * 0.172, b: q.y + w * 0.172 }; shown.push(nm);
   });
-  S.lab3 = nowL; cv.dhLabelCount = shown.length; cv.dhLabels = shown;
+  S.cards = cards; cv.dhLabelCount = shown.length; cv.dhLabels = shown;
 }
 $('mode3').addEventListener('click', function () {
   S.m3 = !S.m3; try { localStorage.setItem('dh-3d', S.m3 ? '1' : '0'); } catch (e) { /* only this visit */ }
@@ -1072,7 +1141,7 @@ function paint() {
   ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center';
   pts.forEach(function (p) {
     var A = toScreen(p), d = p.d, r = d.isRouter ? 13 : 9;
-    ctx.fillStyle = d.online ? good : bad;
+    ctx.fillStyle = osColor(d);
     ctx.beginPath();
     if (d.isRouter) ctx.rect(A.x - r, A.y - r, r * 2, r * 2); else ctx.arc(A.x, A.y, r, 0, 6.2832);
     ctx.fill();
@@ -1110,6 +1179,7 @@ cv.addEventListener('wheel', function (e) { e.preventDefault(); if (S.m3) { zoom
 function hitDot(p, max) {
   var best = null, bd = max || 22;
   pts.forEach(function (q) { var A = scr(q), dd = Math.hypot(A.x - p.x, A.y - p.y); if (dd < bd) { bd = dd; best = q; } });
+  if (!best && S.m3 && S.cards) pts.forEach(function (q) { var c = S.cards[q.d.key]; if (c && p.x >= c.l && p.x <= c.r && p.y >= c.t && p.y <= c.b) best = q; });      // a click on a name card counts as a click on its machine
   return best;
 }
 cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
@@ -1169,6 +1239,8 @@ $('resetPos').addEventListener('click', function () {
   else { try { localStorage.removeItem(posKey()); } catch (e) { /* nothing saved */ } S.refit = true; load(); }
 });
 cv.dhGroups = function () { return groupList(); };
+cv.dhKinds = function () { return pts.map(function (p) { return { key: p.d.key, kind: osOf(p.d), colour: osColor(p.d) }; }); };
+cv.dhCards = function () { return S.cards || {}; };
 cv.dhDots = function () { return pts.map(function (p) { var A = scr(p); return { key: p.d.key, x: A.x, y: A.y, name: devName(p.d) }; }); };   // lets the tests find the dots
 window.addEventListener('resize', function () { if (S.tab === 'map') { if (S.m3) fit3(); else fitView(); paint(); } });
 
@@ -1187,7 +1259,9 @@ function drawUptime() {
   $('upSum').textContent = r.summary || '';
   var span = Math.max(1, r.to - r.from);
   dev.appendChild(el('h2', '', 'Every device'));
-  (r.devices || []).forEach(function (x) {
+  var upList = (r.devices || []).slice();
+  if (S.sortUp !== 'default') upList.sort(sortCmp(S.sortUp, function (x) { return x.name; }, function (x) { return x.ip; }));
+  upList.forEach(function (x) {
     var row = el('div', 'up-row'), t = el('div', 't'), n = el('b', '', x.name);
     t.appendChild(n); t.appendChild(el('span', '', (x.pct === null ? 'not enough watching' : x.pct + '% online') + (x.downs.length ? ' · ' + x.downs.length + (x.downs.length === 1 ? ' drop' : ' drops') : '')));
     row.appendChild(t);

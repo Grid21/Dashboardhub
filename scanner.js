@@ -529,6 +529,48 @@ async function pingHost(ip) {
   return r.stdout ? parseTtl(r.stdout, ip) : null;
 }
 
+// How long one ping takes in milliseconds (null = no answer). Machines that ignore ping are timed with a quick connection to a common port instead.
+async function pingMs(ip, allowTcp) {
+  let args;
+  if (process.platform === 'win32') args = ['-n', '1', '-w', '1000', ip];
+  else if (process.platform === 'darwin') args = ['-c', '1', '-W', '1000', ip];
+  else args = ['-c', '1', '-W', '1', ip];
+  const t0 = Date.now();
+  const r = await run('ping', args, 3000);
+  if (r.stdout) {
+    const m = /time\s*([=<])\s*([\d.]+)\s*ms/i.exec(r.stdout);
+    if (m && /ttl/i.test(r.stdout)) return Math.max(0.1, Number(m[2]));
+    if (/ttl/i.test(r.stdout)) return Math.max(0.1, Date.now() - t0);
+  }
+  if (allowTcp) {
+    for (const port of [80, 443, 22, 445]) {
+      const t1 = Date.now();
+      if ((await tcpProbe(ip, port, 700)) === 'open') return Math.max(0.1, Date.now() - t1);
+    }
+  }
+  return null;
+}
+
+// ---- Packets tab: helpers for Wireshark's command-line tool (tshark) ----
+// "1. eth0 (Ethernet)" lines from `tshark -D`
+function parseTsharkInterfaces(text) {
+  const out = [];
+  String(text || '').split(/\r?\n/).forEach((line) => {
+    const m = /^\s*(\d{1,3})\.\s+(.+?)\s*$/.exec(line); if (!m) return;
+    const full = m[2], d = /^(.*?)\s+\((.*)\)\s*$/.exec(full);
+    out.push({ id: m[1], name: cleanText(d ? d[1] : full, 120), desc: cleanText(d ? d[2] : '', 120) });
+  });
+  return out.slice(0, 64);
+}
+// one tab-separated line: number, seconds, source, destination, protocol, length, info
+function parsePacketLine(line) {
+  const f = String(line || '').replace(/\r?\n$/, '').split('\t');
+  if (f.length < 6 || !/^\d+$/.test(f[0])) return null;
+  return { n: Number(f[0]), t: Number(f[1]) || 0, src: cleanText(f[2], 64), dst: cleanText(f[3], 64), proto: cleanText(f[4], 24), len: Number(f[5]) || 0, info: cleanText(f.slice(6).join(' '), 200) };
+}
+// filters are handed to tshark as separate arguments (never through a shell); only plain filter characters are allowed
+function safeFilter(t) { const v = String(t || '').trim(); return v.length <= 200 && /^[A-Za-z0-9_ .:()<>=!&|\/\-\[\],"'*]*$/.test(v) ? v : null; }
+
 // Read the first thing a service says (SSH greeting, web server name and page title)
 function grabInfo(ip, port) {
   return new Promise((resolve) => {
@@ -847,7 +889,7 @@ function startScan(options, emit) {
 }
 
 module.exports = {
-  pingHost, tcpProbe, readArpTable, linkSpeeds, wakeOnLan, magicPacket, listShares, parseNetView, parseSmbutil, parseSmbclientG, parseShowmount,
+  pingHost, pingMs, parseTsharkInterfaces, parsePacketLine, safeFilter, tcpProbe, readArpTable, linkSpeeds, wakeOnLan, magicPacket, listShares, parseNetView, parseSmbutil, parseSmbclientG, parseShowmount,
   startScan, listInterfaces, detectGateway, vpnInterfaces,
   parseCidr, parseArp, parseGateway, parseTtl, guessOs, vendorFor, normalizeMac,
   QUICK_PORTS, THOROUGH_PORTS, SERVICES

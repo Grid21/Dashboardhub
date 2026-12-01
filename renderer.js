@@ -1011,6 +1011,16 @@ async function doImport() {
     let r; try { r = await window.settingsApi.setTheme(tsel.value); } catch (e) { r = { ok: false }; }
     msg.textContent = r && r.ok ? '' : 'The setting could not be saved.';
   });
+  const asChk = document.getElementById('autoStartCheck'), shChk = document.getElementById('startHiddenCheck'), asHint = document.getElementById('autoStartHint');
+  async function saveAuto() {
+    msg.textContent = '';
+    let r; try { r = await window.settingsApi.setAutoStart(asChk.checked, asChk.checked && shChk.checked); } catch (e) { r = { ok: false, error: 'The setting could not be saved.' }; }
+    if (!r || !r.ok) { msg.textContent = (r && r.error) || 'The setting could not be saved.'; await load(); return; }
+    shChk.disabled = !asChk.checked;
+    if (r.closeToTray) { chk.checked = true; window.hubBackground = true; }
+    msg.textContent = asChk.checked ? (r.startHidden ? 'On: starts with the computer, out of sight in the tray.' : 'On: starts with the computer.') : 'Off: Dashboard Hub no longer starts with the computer.';
+  }
+  if (asChk) { asChk.addEventListener('change', () => { if (!asChk.checked) shChk.checked = false; saveAuto(); }); shChk.addEventListener('change', saveAuto); }
   const gchk = document.getElementById('gpuCheck'), ghint = document.getElementById('gpuHint'), grestart = document.getElementById('gpuRestart');
   window.settingsApi.get().then((r) => { window.hubBackground = !!(r && r.closeToTray); }).catch(() => {});
   // while the window cannot be seen (hidden in the tray, minimised) nothing is drawn, and animations stand still
@@ -1026,6 +1036,10 @@ async function doImport() {
       chk.checked = !!(r && r.closeToTray);
       if (tsel && r && r.theme) tsel.value = r.theme;
       window.hubBackground = chk.checked;
+      if (asChk) {
+        asChk.checked = !!(r && r.autoStart); shChk.checked = !!(r && r.startHidden && r.autoStart); shChk.disabled = !asChk.checked; asChk.disabled = !(r && r.autoStartOk);
+        asHint.textContent = r && !r.autoStartOk ? 'Only works in the installed program, not when run from the source folder.' : r && r.platform === 'linux' ? 'Adds a launcher to your desktop\'s start-up list (~/.config/autostart).' : '';
+      }
       hint.textContent = r && r.platform === 'linux'
         ? 'Needs a system tray (GNOME needs the "AppIndicator" extension).'
         : r && r.platform === 'win32' ? 'The icon may be under the small arrow (^) in the taskbar.' : '';
@@ -1068,6 +1082,49 @@ document.getElementById('backupBtn').addEventListener('click', () => {
 document.getElementById('backupClose').addEventListener('click', () => backupDialog.close());
 exportBtn.addEventListener('click', doExport);
 importBtn.addEventListener('click', doImport);
+
+// ---------- settings menu: flyout sub-menus (they open beside the menu so the menu stays short) ----------
+(function initFlyouts() {
+  const menu = document.getElementById('profilesMenu');
+  if (!menu) return;
+  const triggers = Array.from(menu.querySelectorAll('.fly-trigger'));
+  let leaveTimer = null;
+  const flyOf = (t) => document.getElementById(t.getAttribute('data-fly'));
+  function closeAll(except) {
+    triggers.forEach((t) => { if (t === except) return; t.setAttribute('aria-expanded', 'false'); const f = flyOf(t); if (f) f.hidden = true; });
+  }
+  function openFly(t) {
+    const f = flyOf(t); if (!f) return;
+    closeAll(t);
+    f.hidden = false; f.style.visibility = 'hidden'; f.style.maxHeight = (window.innerHeight - 16) + 'px';
+    const r = t.getBoundingClientRect(), w = f.offsetWidth, h = f.offsetHeight;
+    let left = r.left - w - 4;                                   // beside the menu, on the left when there is room
+    if (left < 8) left = Math.min(r.right + 4, window.innerWidth - w - 8);
+    left = Math.max(8, left);
+    const top = Math.max(8, Math.min(r.top, window.innerHeight - h - 8));
+    f.style.left = left + 'px'; f.style.top = top + 'px'; f.style.visibility = '';
+    t.setAttribute('aria-expanded', 'true');
+  }
+  triggers.forEach((t) => {
+    let hoverAt = 0;       // pointing at a trigger opens it, so the click that follows must not shut it again
+    t.addEventListener('click', (e) => { e.stopPropagation(); if (t.getAttribute('aria-expanded') === 'true' && Date.now() - hoverAt > 1200) closeAll(); else openFly(t); });
+    t.addEventListener('mouseenter', () => { clearTimeout(leaveTimer); if (window.matchMedia && window.matchMedia('(hover: hover)').matches) { hoverAt = Date.now(); openFly(t); } });
+    t.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); openFly(t); const f = flyOf(t); const first = f && f.querySelector('button, input, select'); if (first) first.focus(); } });
+  });
+  // moving on to another item in the main menu closes the flyout (a short delay lets the pointer cross the gap)
+  menu.addEventListener('mouseover', (e) => {
+    const inFly = e.target.closest && e.target.closest('.fly');
+    if (inFly) { clearTimeout(leaveTimer); return; }
+    if (e.target.closest && e.target.closest('.fly-trigger')) return;
+    clearTimeout(leaveTimer); leaveTimer = setTimeout(() => closeAll(), 250);
+  });
+  menu.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu.querySelector('.fly:not([hidden])')) { e.stopPropagation(); const open = triggers.find((t) => t.getAttribute('aria-expanded') === 'true'); closeAll(); if (open) open.focus(); } });
+  // the menu never grows past the bottom of the window: it gets a scroll bar instead
+  function fitMenu() { if (menu.classList.contains('hidden')) return; menu.style.maxHeight = ''; const top = menu.getBoundingClientRect().top; menu.style.maxHeight = Math.max(160, window.innerHeight - top - 12) + 'px'; }
+  new MutationObserver(() => { if (menu.classList.contains('hidden')) closeAll(); else fitMenu(); }).observe(menu, { attributes: true, attributeFilter: ['class'] });
+  window.addEventListener('resize', () => { closeAll(); fitMenu(); });
+  menu.addEventListener('scroll', () => closeAll());
+})();
 
 // ---------- network profiles ----------
 (function initProfiles() {

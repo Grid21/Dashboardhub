@@ -43,13 +43,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.evaluate(() => hubProfilesSwitch(state.profiles[0].id)); await sleep(500);
   check('after restart: other profile\'s panels', (await names()).join() === 'Home router,Home NAS');
   // duplicate
-  await page.click('#profilesBtn'); await page.click('#profileDuplicate'); await page.fill('#profileNameInput', 'Home copy'); await page.click('#profileConfirm'); await sleep(700);
+  await page.click('#profilesBtn'); await page.evaluate(() => document.getElementById('profileDuplicate').click()); await page.fill('#profileNameInput', 'Home copy'); await page.click('#profileConfirm'); await sleep(700);
   const dup = await page.evaluate(() => ({ n: state.panels.map((p) => p.name), ids: state.panels.map((p) => p.id), name: state.profiles.find((p) => p.id === state.activeProfileId).name }));
   check('duplicate copies the panels (new ids)', dup.name === 'Home copy' && dup.n.join() === 'Home router,Home NAS' && !dup.ids.includes('a1'), JSON.stringify(dup));
   check('duplicate copies servers', await page.evaluate(() => state.servers.length === 1 && state.servers[0].id !== 's1'));
   if (canNote) { await sleep(800); const dbg = await page.evaluate(async () => { const n = state.panels[0].id; const r = await notesApi.get(n); const o = await notesApi.get('a1'); return { n, r, o, ids: Array.from(notesIds) }; }); check('duplicate copies notes under new ids', dbg.n !== 'a1' && dbg.r.text === 'secret home note' && dbg.o.text === 'secret home note', JSON.stringify(dbg)); }
   // remove
-  await page.click('#profilesBtn'); await page.click('#profileRemove'); await page.click('#profileConfirm'); await sleep(700);
+  await page.click('#profilesBtn'); await page.evaluate(() => document.getElementById('profileRemove').click()); await page.click('#profileConfirm'); await sleep(700);
   const rem = await page.evaluate(() => ({ n: state.panels.map((p) => p.name), count: state.profiles.length }));
   check('removing a profile leaves the others\' panels', rem.count === 2 && rem.n.length > 0, JSON.stringify(rem));
   check('no page errors', errors.length === 0, errors.join(' | '));

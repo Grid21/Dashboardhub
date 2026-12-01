@@ -243,7 +243,7 @@ function mergeHost(h) {
   let created = false;
   if (!dev) {
     const key = h.ip === state.router && state.router ? 'router' : (mac || 'ip:' + h.ip);
-    const p = spiralPos(devList().length);
+    const p = key === 'router' ? { x: 0, z: 0 } : nearGroupPos(hasIp ? h.ip : '', '');
     dev = { key: key, ip: hasIp ? h.ip : '', mac: mac, vendor: '', hostname: '', label: '', group: '', os: { id: 'unknown', label: 'Unknown' }, ports: [], x: key === 'router' ? 0 : p.x, z: key === 'router' ? 0 : p.z,
       online: true, misses: 0, lastSeen: 0, firstSeen: Date.now(), onlineSince: null, isRouter: key === 'router', self: false };
     state.devices[key] = dev; created = true; newCount++;
@@ -273,6 +273,29 @@ function trackPresence() {
 const ST = { running: false, lastAt: 0, lastMs: 0, lastError: '', nextAt: 0, cidr: '', router: '', scanning: null };
 let timer = null, session = null, stopping = false;
 const ipInt = (ip) => ip.split('.').reduce((n, p) => n * 256 + Number(p), 0);
+// Where a new machine goes: beside the group it belongs to (a group you typed, or the group of the machine whose address is closest), on a free spot; otherwise on the outer spiral.
+function nearGroupPos(ip, group) {
+  const list = devList().filter((d) => !d.isRouter);
+  let anchor = null, members = [];
+  if (group) members = list.filter((d) => d.group === group);
+  if (!members.length && validIp(ip)) {
+    const me = ipInt(ip); let best = null, bd = 1e12;
+    list.forEach((d) => { if (!d.group || !validIp(d.ip) || d.online === false) return; const dd = Math.abs(ipInt(d.ip) - me); if (dd < bd && dd <= 16) { bd = dd; best = d; } });
+    if (best) members = list.filter((d) => d.group === best.group);
+  }
+  if (!members.length) return spiralPos(devList().length);
+  let cx = 0, cz = 0, r = 0; members.forEach((d) => { cx += d.x || 0; cz += d.z || 0; }); cx /= members.length; cz /= members.length;
+  members.forEach((d) => { r = Math.max(r, Math.hypot((d.x || 0) - cx, (d.z || 0) - cz)); });
+  const taken = devList().map((d) => ({ x: d.x || 0, z: d.z || 0 }));
+  for (let ring = 0; ring < 40; ring++) {
+    const rad = Math.max(2.5, r * 0.6) + ring * 1.4;
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * 6.2832 + ring * 0.5, x = cx + Math.cos(a) * rad, z = cz + Math.sin(a) * rad;
+      if (taken.every((t) => Math.hypot(t.x - x, t.z - z) >= 2.6)) return { x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100 };
+    }
+  }
+  return spiralPos(devList().length);
+}
 function inCidr(ip, cidr) { const p = scanner.parseCidr(cidr); return !!(p.ok && validIp(ip) && ipInt(ip) >= p.base && ipInt(ip) < p.base + Math.pow(2, 32 - p.prefix)); }
 async function pickNetwork() {
   let router = '';
@@ -366,7 +389,7 @@ function snapshot() {
   return {
     at: ST.lastAt || Date.now(),
     profile: { id: PROFILE_ID, name: config.name }, panels: config.panels,
-    devices: shownList().map((d) => ({ key: d.key, name: d.isRouter && !d.label ? 'Router' : titleOf(d), ip: d.ip, mac: d.mac || '', vendor: d.vendor || '', os: d.os && d.os.id !== 'unknown' ? d.os.label : '', group: d.group || '', online: d.online !== false, isRouter: !!d.isRouter, self: !!d.self, x: d.x || 0, z: d.z || 0, lastSeen: d.lastSeen || null, onlineSince: d.onlineSince || null, ports: d.ports || [], info: hasInfo(d.info) ? d.info : null, vlan: d.vlan || '' })),
+    devices: shownList().map((d) => ({ key: d.key, name: d.isRouter && !d.label ? 'Router' : titleOf(d), ip: d.ip, mac: d.mac || '', vendor: d.vendor || '', os: d.os && d.os.id !== 'unknown' ? d.os.label : '', osId: d.isRouter ? 'router' : (d.osOverride || (d.os && d.os.id) || 'unknown'), group: d.group || '', online: d.online !== false, isRouter: !!d.isRouter, self: !!d.self, x: d.x || 0, z: d.z || 0, lastSeen: d.lastSeen || null, onlineSince: d.onlineSince || null, ports: d.ports || [], info: hasInfo(d.info) ? d.info : null, vlan: d.vlan || '' })),
     links: effectiveLinks().map((l) => ({ a: l.a, b: l.b, cable: !!l.cable, wireless: l.wireless === true })),
     opts: { groupCircles: state.mapOpts.groupCircles, groupCluster: state.mapOpts.groupCluster }
   };
@@ -504,7 +527,7 @@ async function devicesAction(a) {
     if (!validIp(ip) || !scanner.parseCidr(ip + '/32').ok) return { ok: false, error: 'Type a home network address like 192.168.0.50.' };
     if (devList().some((d) => d.ip === ip)) return { ok: false, error: 'That address is already on the list.' };
     if (devList().length >= 1500) return { ok: false, error: 'The list is full.' };
-    const p = spiralPos(devList().length);
+    const p = nearGroupPos(ip, cleanName(a.group, 30));
     const dev = { key: 'ip:' + ip, ip: ip, mac: null, vendor: '', hostname: '', label: cleanName(a.name, 60), group: cleanName(a.group, 30), os: { id: 'unknown', label: 'Unknown' }, ports: [], x: p.x, z: p.z, online: false, misses: 0, lastSeen: 0, firstSeen: Date.now(), onlineSince: null, isRouter: false, self: false, manual: true };
     state.devices[dev.key] = dev;
     let up = false; try { up = !!(await scanner.pingHost(ip)); } catch (e) { up = false; }

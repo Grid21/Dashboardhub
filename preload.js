@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('settingsApi', {
   get: () => ipcRenderer.invoke('app:settings:get'),
   set: (s) => ipcRenderer.invoke('app:settings:set', s),
   notify: (text) => ipcRenderer.invoke('app:notify', text),
+  setAutoStart: (enabled, hidden) => ipcRenderer.invoke('app:autostart:set', { enabled: enabled === true, hidden: hidden === true }),
   setGpu: (on) => ipcRenderer.invoke('app:gpu:set', on),
   setTheme: (t) => ipcRenderer.invoke('app:theme:set', t),
   restart: () => ipcRenderer.invoke('app:restart'),
@@ -43,6 +44,16 @@ contextBridge.exposeInMainWorld('netApi', {
   bandwidth: () => ipcRenderer.invoke('bw:sample'),
   shares: (ip) => ipcRenderer.invoke('net:shares', ip),
   ping: (ip) => ipcRenderer.invoke('net:ping', String(ip || '')),
+  pktStatus: () => ipcRenderer.invoke('pkt:status'),
+  pktStart: (o) => ipcRenderer.invoke('pkt:start', o && typeof o === 'object' ? { iface: String(o.iface || ''), capture: String(o.capture || ''), show: String(o.show || ''), seconds: Number(o.seconds) || 60 } : {}),
+  pktStop: () => ipcRenderer.invoke('pkt:stop'),
+  onPkt: (onData, onEnd) => {
+    ipcRenderer.removeAllListeners('pkt:data'); ipcRenderer.removeAllListeners('pkt:end');
+    ipcRenderer.on('pkt:data', (event, m) => { if (m && Array.isArray(m.rows)) onData(m.rows); });
+    ipcRenderer.on('pkt:end', (event, m) => onEnd(m || {}));
+  },
+  latency: (ips) => ipcRenderer.invoke('net:latency', Array.isArray(ips) ? ips.map(String).slice(0, 16) : []),
+  probe: (ip, ports) => ipcRenderer.invoke('net:probe', String(ip || ''), Array.isArray(ports) ? ports.filter((x) => Number.isInteger(x)).slice(0, 40) : []),
   maker: (mac) => ipcRenderer.invoke('net:maker', String(mac || '')),
   search: (query) => ipcRenderer.invoke('net:search', String(query || '')),
   dns: (ips) => ipcRenderer.invoke('net:dns', Array.isArray(ips) ? ips.slice(0, 512).map(String) : []),

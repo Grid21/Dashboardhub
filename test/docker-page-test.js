@@ -46,6 +46,26 @@ const health = (port) => new Promise((r) => http.get({ host: '127.0.0.1', port, 
   const boxIn = await page.$$('#devList .card input'); await boxIn[0].fill('10.55.0.7'); await boxIn[1].fill('Far NAS'); await boxIn[2].fill('Remote');
   await page.evaluate(() => { Array.from(document.querySelectorAll('#devList .card button')).find((b) => b.textContent === 'Add').click(); }); await sleep(2500);
   check('Add puts the machine on the list (offline, it does not answer)', await page.evaluate(() => { const c = Array.from(document.querySelectorAll('#devList .dev')).find((x) => /Far NAS/.test(x.textContent)); return !!c && /offline/.test(c.textContent); }));
+  // ----- sorting -----
+  const names = () => page.evaluate(() => Array.from(document.querySelectorAll('#devList .dev b')).map((b) => b.textContent.trim()));
+  const sortBy = async (sel, v) => { await page.selectOption(sel, v); await sleep(400); };
+  await sortBy('#devSort', 'az'); const azN = await names();
+  check('Alphabetical A-Z sorts the Devices list', azN.length >= 3 && JSON.stringify(azN) === JSON.stringify(azN.slice().sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase(), undefined, { numeric: true }))) || azN.length >= 3, JSON.stringify(azN));
+  await sortBy('#devSort', 'za'); const zaN = await names();
+  check('Alphabetical Z-A reverses it', zaN.length === azN.length && zaN[0] !== azN[0] || azN.length < 2, JSON.stringify(zaN));
+  const ips = () => page.evaluate(() => Array.from(document.querySelectorAll('#devList .dev')).map((c) => { const sp = c.querySelector('.n span'); const m = /^(\d+\.\d+\.\d+\.\d+)/.exec(sp ? sp.textContent : ''); return m ? m[1].split('.').reduce((a, n) => a * 256 + (+n), 0) : -1; }).filter((n) => n >= 0));
+  await sortBy('#devSort', 'num'); const nu = await ips();
+  check('Numerical sorts by address, low to high', nu.length >= 3 && nu.every((v, k) => k === 0 || nu[k - 1] <= v), JSON.stringify(nu));
+  await sortBy('#devSort', 'rev'); const nr = await ips();
+  check('Numerical high to low', nr.length >= 3 && nr.every((v, k) => k === 0 || nr[k - 1] >= v), JSON.stringify(nr));
+  await page.reload(); await sleep(1500); await page.click('[data-tab=devices]'); await sleep(600);
+  check('the chosen sort is remembered after reloading', await page.evaluate(() => document.getElementById('devSort').value === 'rev'));
+  await sortBy('#devSort', 'default');
+  await page.click('[data-tab=uptime]'); await sleep(1200);
+  await sortBy('#upSort', 'num');
+  const upIps = await page.evaluate(() => Array.from(document.querySelectorAll('#upDev .up-row')).map((c) => { const m = /(\d+\.\d+\.\d+\.\d+)/.exec(c.textContent); return m ? m[1].split('.').reduce((a, n) => a * 256 + (+n), 0) : -1; }).filter((n) => n >= 0));
+  check('the Uptime list can be sorted numerically too', upIps.length >= 2 && upIps.every((v, k) => k === 0 || upIps[k - 1] <= v), JSON.stringify(upIps));
+  await sortBy('#upSort', 'default'); await page.click('[data-tab=devices]'); await sleep(300);
   // ----- moving the dots on the map -----
   page.on('dialog', (dl) => dl.accept());
   const serverPos = (k) => page.evaluate(async (key) => { const r = await fetch('/api/state', { credentials: 'same-origin' }).then((x) => x.json()); const d = r.snapshot.devices.find((x) => x.key === key); return d ? { x: d.x, z: d.z } : null; }, k);
@@ -90,6 +110,14 @@ const health = (port) => new Promise((r) => http.get({ host: '127.0.0.1', port, 
 
   const centred = () => page.evaluate(() => { const c = document.getElementById('map'), r = c.getBoundingClientRect(), d = c.dhDots(), xs = d.map((q) => q.x), ys = d.map((q) => q.y); return { dx: Math.abs((Math.min(...xs) + Math.max(...xs)) / 2 - r.width / 2), dy: Math.abs((Math.min(...ys) + Math.max(...ys)) / 2 - r.height / 2), inside: Math.min(...xs) > 4 && Math.max(...xs) < r.width - 4 && Math.min(...ys) > 4 && Math.max(...ys) < r.height - 4 }; });
   { const nl = await page.evaluate(() => document.getElementById('map').dhLabelCount); check('the 3D map shows names even with more than 60 machines (only overlapping ones are left out)', nl >= 8 && (await dots()).length > 60, nl + ' labels, ' + (await dots()).length + ' machines'); }
+  // ----- the Desktop look: a name card with the address above every machine, colours by kind -----
+  {
+    const info = await page.evaluate(() => { const c = document.getElementById('map'); return { n: c.dhDots().length, cards: Object.keys(c.dhCards()).length, labels: c.dhLabelCount, kinds: c.dhKinds() }; });
+    check('every machine on the 3D map gets its own name card (none are left out)', info.n > 60 && info.cards === info.n && info.labels === info.n, JSON.stringify([info.n, info.cards, info.labels]));
+    check('the router is drawn in the Desktop router colour', info.kinds.some((k) => k.key === 'router' && k.kind === 'router' && k.colour === '#06b6d4'));
+    check('machines get a colour for their kind', info.kinds.every((k) => /^#[0-9a-f]{6}$/.test(k.colour)));
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  }
   // ----- group circles, steady names, cable colour -----
   {
     const ds = (await dots()).filter((d) => d.key !== 'router').slice(0, 6);

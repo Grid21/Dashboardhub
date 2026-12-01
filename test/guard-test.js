@@ -85,13 +85,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('"same network" unblocks and relearns', !(await guard()).blocked && (await page.evaluate(() => state.profiles[0].fp.gw)) === '172.16.0.1');
   // lock
   await setNet('172.16.0.1', 'dd:dd:dd:00:00:01');
-  await page.click('#profilesBtn'); await page.click('#profileLock'); await sleep(400);
+  await page.click('#profilesBtn'); await page.evaluate(() => document.getElementById('profileLock').click()); await sleep(400);
   check('lock turns on', (await guard()).locked && /locked/.test(await banner()), await banner());
   const s0 = await scans(); await page.click('#mapScan'); await sleep(400);
   check('locked profile is not scanned', (await scans()) === s0);
   const r2 = await page.evaluate(() => window.hubNetmap.applyConnector({ ok: true, host: '10.50.0.1', clients: [{ mac: 'de:ad:be:ef:00:02', ip: '10.50.0.78', name: 'X', wireless: false }], gear: [] }));
   check('locked profile ignores router checks', r2.clients === 0);
-  await page.click('#profilesBtn'); await page.click('#profileLock'); await sleep(400);
+  await page.click('#profilesBtn'); await page.evaluate(() => document.getElementById('profileLock').click()); await sleep(400);
   check('unlock restores scanning', !(await guard()).locked && (await banner()) === '');
   await page.click('#mapScan'); await sleep(500);
   check('scan works again after unlock', (await scans()) === s0 + 1);

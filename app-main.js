@@ -1156,6 +1156,104 @@ ipcMain.handle('net:ping', async (event, ip) => {
   } catch (e) { return { ok: false, error: 'Could not check.' }; }
 });
 
+// Latency graphs: one quick timed check for each address asked about (your own network, plus three well-known public addresses to test the internet)
+const LATENCY_PUBLIC = new Set(['1.1.1.1', '8.8.8.8', '9.9.9.9']);
+ipcMain.handle('net:latency', async (event, ips) => {
+  checkSender(event);
+  try {
+    const list = (Array.isArray(ips) ? ips : []).filter((x) => typeof x === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(x) && (LATENCY_PUBLIC.has(x) || connectors.isPrivateIp(x))).slice(0, 16);
+    const results = {};
+    await Promise.all(list.map(async (ip) => { let ms = null; try { ms = await scanner.pingMs(ip, !LATENCY_PUBLIC.has(ip)); } catch (e) { ms = null; } results[ip] = ms === null ? null : Math.round(ms * 10) / 10; }));
+    return { ok: true, results: results };
+  } catch (e) { return { ok: false, error: 'Could not measure.' }; }
+});
+
+// ---- Packets tab: watches the network with Wireshark's command-line tool (tshark) when Wireshark is installed ----
+const pkt = { child: null, rows: [], timer: null, stopAt: null, count: 0, sender: null, err: '', buf: '' };
+function tsharkPath() {
+  const cands = [];
+  if (process.env.DASHBOARD_HUB_TSHARK) cands.push(process.env.DASHBOARD_HUB_TSHARK);
+  if (process.platform === 'win32') ['ProgramFiles', 'ProgramFiles(x86)'].forEach((k) => { if (process.env[k]) cands.push(path.join(process.env[k], 'Wireshark', 'tshark.exe')); });
+  else if (process.platform === 'darwin') cands.push('/Applications/Wireshark.app/Contents/MacOS/tshark', '/opt/homebrew/bin/tshark', '/usr/local/bin/tshark');
+  else cands.push('/usr/bin/tshark', '/usr/local/bin/tshark', '/snap/bin/tshark');
+  for (const c of cands) { try { if (fs.statSync(c).isFile()) return c; } catch (e) { /* next */ } }
+  try { const w = spawnSync(process.platform === 'win32' ? 'where.exe' : 'which', ['tshark'], { windowsHide: true, timeout: 4000 }); const f = String(w.stdout || '').split(/\r?\n/)[0].trim(); if (f && fs.existsSync(f)) return f; } catch (e) { /* not on the path */ }
+  return '';
+}
+function pktFlush() {
+  if (!pkt.rows.length) return;
+  const rows = pkt.rows; pkt.rows = [];
+  try { if (pkt.sender && !pkt.sender.isDestroyed()) pkt.sender.send('pkt:data', { rows: rows }); } catch (e) { /* window gone */ }
+}
+function pktStop(reason) {
+  if (pkt.timer) { clearInterval(pkt.timer); pkt.timer = null; }
+  if (pkt.stopAt) { clearTimeout(pkt.stopAt); pkt.stopAt = null; }
+  const c = pkt.child; pkt.child = null; pktFlush();
+  if (c) { try { c.kill(); } catch (e) { /* already gone */ } }
+  try { if (pkt.sender && !pkt.sender.isDestroyed()) pkt.sender.send('pkt:end', { reason: reason || 'stopped', count: pkt.count, error: pkt.err }); } catch (e) { /* window gone */ }
+}
+function pktPlainError(t) {
+  const x = String(t || '');
+  if (/permission|denied|not permitted|privilege|operation not/i.test(x)) return process.platform === 'win32' ? 'Windows would not allow watching the network. Install Npcap (it comes with Wireshark) and start Dashboard Hub as administrator.' : 'This computer would not allow watching the network. On Linux, run the Wireshark setup "sudo dpkg-reconfigure wireshark-common" and add your user to the wireshark group, then sign out and in.';
+  if (/no such device|interface/i.test(x)) return 'That network connection was not found. Choose another one.';
+  return x.split(/\r?\n/).filter(Boolean).slice(0, 2).join(' ').slice(0, 200);
+}
+ipcMain.handle('pkt:status', async (event) => {
+  checkSender(event);
+  try {
+    const tp = tsharkPath(); if (!tp) return { ok: true, found: false, running: false };
+    const d = spawnSync(tp, ['-D'], { windowsHide: true, timeout: 8000, encoding: 'utf8' });
+    const v = spawnSync(tp, ['--version'], { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+    return { ok: true, found: true, running: !!pkt.child, version: String(v.stdout || '').split(/\r?\n/)[0].slice(0, 60), interfaces: scanner.parseTsharkInterfaces(d.stdout), error: d.status === 0 ? '' : pktPlainError(d.stderr) };
+  } catch (e) { return { ok: false, error: 'Could not look for Wireshark.' }; }
+});
+ipcMain.handle('pkt:start', async (event, o) => {
+  checkSender(event);
+  try {
+    if (pkt.child) return { ok: false, error: 'A capture is already running.' };
+    const tp = tsharkPath(); if (!tp) return { ok: false, error: 'Wireshark (tshark) is not installed.' };
+    o = o && typeof o === 'object' ? o : {};
+    const ifs = scanner.parseTsharkInterfaces(spawnSync(tp, ['-D'], { windowsHide: true, timeout: 8000, encoding: 'utf8' }).stdout);
+    const ifc = ifs.find((x) => x.id === String(o.iface));
+    if (!ifc) return { ok: false, error: 'Choose a network connection first.' };
+    const cap = scanner.safeFilter(o.capture), disp = scanner.safeFilter(o.show);
+    if (cap === null || disp === null) return { ok: false, error: 'That filter has characters that are not allowed.' };
+    const secs = Math.max(5, Math.min(600, Math.round(Number(o.seconds) || 60)));
+    const args = ['-i', ifc.id, '-l', '-n', '-T', 'fields', '-E', 'separator=/t', '-e', 'frame.number', '-e', 'frame.time_relative', '-e', '_ws.col.Source', '-e', '_ws.col.Destination', '-e', '_ws.col.Protocol', '-e', 'frame.len', '-e', '_ws.col.Info'];
+    if (cap) args.push('-f', cap);
+    if (disp) args.push('-Y', disp);
+    pkt.rows = []; pkt.count = 0; pkt.err = ''; pkt.buf = ''; pkt.sender = event.sender;
+    const child = spawn(tp, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    pkt.child = child;
+    child.stdout.on('data', (d) => {
+      pkt.buf += d.toString('utf8'); const lines = pkt.buf.split('\n'); pkt.buf = lines.pop();
+      lines.forEach((ln) => { const r = scanner.parsePacketLine(ln); if (r) { pkt.count++; if (pkt.rows.length < 2000) pkt.rows.push(r); } });
+      if (pkt.count >= 50000 && pkt.child === child) pktStop('limit');
+    });
+    child.stderr.on('data', (d) => { if (pkt.err.length < 600) pkt.err += d.toString('utf8'); });
+    child.on('error', () => { pkt.err = 'Wireshark could not be started.'; if (pkt.child === child) pktStop('error'); });
+    child.on('close', (code) => { if (pkt.child === child) { pkt.err = code ? pktPlainError(pkt.err) : ''; pktStop(code ? 'error' : 'ended'); } });
+    pkt.timer = setInterval(pktFlush, 400);
+    pkt.stopAt = setTimeout(() => { if (pkt.child === child) pktStop('time'); }, secs * 1000);
+    return { ok: true, seconds: secs };
+  } catch (e) { pktStop('error'); return { ok: false, error: 'Could not start the capture.' }; }
+});
+ipcMain.handle('pkt:stop', async (event) => { checkSender(event); pktStop('stopped'); return { ok: true }; });
+app.on('before-quit', () => { try { if (pkt.child) pkt.child.kill(); } catch (e) { /* closing anyway */ } });
+
+// asks one machine about itself (Bonjour, UPnP, SNMP, its web page, certificate and greetings) and turns the answers into a name / brand / model
+ipcMain.handle('net:probe', async (event, ip, ports) => {
+  checkSender(event);
+  try {
+    if (typeof ip !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || !connectors.isPrivateIp(ip)) return { ok: false, error: 'Not an address on your own network.' };
+    const disc = require('./discovery');
+    let hooks; if (ip === '127.0.0.1' && process.env.DASHBOARD_HUB_PROBE_TEST) { try { hooks = JSON.parse(process.env.DASHBOARD_HUB_PROBE_TEST); } catch (e) { hooks = undefined; } }   // automatic tests only
+    const r = await disc.deepProbe(ip, { ports: Array.isArray(ports) ? ports.slice(0, 40) : [], hooks });
+    if (!r || !r.ok) return { ok: false, error: (r && r.error) || 'Could not ask.' };
+    return { ok: true, result: disc.interpret(r.raw, { ip }) };
+  } catch (e) { return { ok: false, error: 'Could not ask that machine.' }; }
+});
+
 ipcMain.handle('net:maker', (event, mac) => {
   checkSender(event);
   return new Promise((resolve) => {
@@ -1190,6 +1288,9 @@ ipcMain.handle('net:search', (event, query) => {
   return { ok: true };
 });
 
+// Versions 1.43.0-1.43.1 could keep an AI key; that feature was removed, so any saved key is deleted
+app.whenReady().then(() => { try { fs.unlinkSync(path.join(app.getPath('userData'), 'ai-helper.dat')); } catch (e) { /* none saved */ } });
+
 ipcMain.handle('net:cancel', (event) => {
   checkSender(event);
   if (activeScan) activeScan.cancel();
@@ -1209,7 +1310,7 @@ function restartProgram() {
   // Give the single-instance lock back first. Otherwise the new copy can start while the old one still holds it,
   // decide "I am already running" and quit, and then the old one closes too: nothing comes back.
   try { app.releaseSingleInstanceLock(); } catch (e) { /* none held */ }
-  const opts = { args: process.argv.slice(1).filter((a) => a !== '--builtin' && a !== RELAUNCHED_FLAG).concat([RELAUNCHED_FLAG]) };
+  const opts = { args: process.argv.slice(1).filter((a) => a !== '--builtin' && a !== '--hidden' && a !== RELAUNCHED_FLAG).concat([RELAUNCHED_FLAG]) };
   // the portable Windows .exe and the Linux AppImage unpack themselves; start the real file again, not the unpacked copy
   if (process.env.PORTABLE_EXECUTABLE_FILE) opts.execPath = process.env.PORTABLE_EXECUTABLE_FILE;
   else if (process.env.APPIMAGE) opts.execPath = process.env.APPIMAGE;
@@ -1398,14 +1499,14 @@ function pushTheme(wc) { try { if (wc && !wc.isDestroyed() && wc.getType() === '
 app.on('web-contents-created', (e, wc) => { wc.on('dom-ready', () => pushTheme(wc)); });
 function winBg() { try { const t = cleanTheme(settings && settings.theme); if (t === 'light') return '#edf0f5'; if (t === 'dark') return '#14171c'; if (t === 'tron') return '#02070d'; return nativeTheme.shouldUseDarkColors ? '#14171c' : '#edf0f5'; } catch (e) { return '#14171c'; } }
 function readSettings() {
-  try { const j = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); return { closeToTray: j && j.closeToTray === true, gpu: !(j && j.gpu === false), gpuAutoOff: !!(j && j.gpu === false && j.gpuAutoOff === true), theme: cleanTheme(j && j.theme) }; } catch (e) { return { closeToTray: false, gpu: true, gpuAutoOff: false, theme: 'auto' }; }
+  try { const j = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); return { autoStart: j && j.autoStart === true, startHidden: j && j.startHidden === true, closeToTray: j && j.closeToTray === true, gpu: !(j && j.gpu === false), gpuAutoOff: !!(j && j.gpu === false && j.gpuAutoOff === true), theme: cleanTheme(j && j.theme) }; } catch (e) { return { autoStart: false, startHidden: false, closeToTray: false, gpu: true, gpuAutoOff: false, theme: 'auto' }; }
 }
 function writeSettings(s) {
   const tmp = settingsFile() + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ closeToTray: s.closeToTray === true, gpu: s.gpu !== false, gpuAutoOff: s.gpu === false && s.gpuAutoOff === true, theme: cleanTheme(s.theme) }));
+  fs.writeFileSync(tmp, JSON.stringify({ autoStart: s.autoStart === true, startHidden: s.startHidden === true && s.autoStart === true, closeToTray: s.closeToTray === true, gpu: s.gpu !== false, gpuAutoOff: s.gpu === false && s.gpuAutoOff === true, theme: cleanTheme(s.theme) }));
   fs.renameSync(tmp, settingsFile());
 }
-let settings = { closeToTray: false, gpu: true, gpuAutoOff: false, theme: 'auto' };
+let settings = { autoStart: false, startHidden: false, closeToTray: false, gpu: true, gpuAutoOff: false, theme: 'auto' };
 let tray = null;
 let quitting = false;
 function showWindow() {
@@ -1435,6 +1536,51 @@ function removeTray() {
   if (tray) { try { tray.destroy(); } catch (e) { /* already gone */ } tray = null; app.hubTray = null; }
 }
 app.on('before-quit', () => { quitting = true; });
+// ---------- start with the computer ----------
+// Windows and macOS: the system's own "open at login" list. Linux: a small launcher file in ~/.config/autostart (Electron has no call for it).
+// Only the installed program registers itself (a copy run from the source folder would register the wrong file), except in the automatic tests.
+const autoTestDir = () => process.env.DASHBOARD_HUB_AUTOSTART_DIR || '';
+const autoExe = () => process.env.PORTABLE_EXECUTABLE_FILE || process.env.APPIMAGE || process.execPath;
+const autoSupported = () => !!autoTestDir() || app.isPackaged;
+const autoLinuxFile = () => path.join(autoTestDir() || path.join(process.env.XDG_CONFIG_HOME || path.join(require('os').homedir(), '.config'), 'autostart'), 'dashboard-hub.desktop');
+const desktopQuote = (p) => '"' + String(p).replace(/(["`$\\])/g, '\\$1') + '"';
+function autoApply(on, hidden) {
+  if (!autoSupported()) return { ok: false, error: 'Starting with the computer only works in the installed program, not when it is run from the source folder.' };
+  try {
+    if (process.platform === 'linux' || autoTestDir()) {
+      const f = autoLinuxFile();
+      if (!on) { try { fs.unlinkSync(f); } catch (e) { /* not there */ } return { ok: true }; }
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, '[Desktop Entry]\nType=Application\nName=Dashboard Hub\nComment=Network map and dashboards\nExec=' + desktopQuote(autoExe()) + (hidden ? ' --hidden' : '') + '\nTerminal=false\nX-GNOME-Autostart-enabled=true\n');
+      return { ok: true };
+    }
+    app.setLoginItemSettings({ openAtLogin: on, openAsHidden: on && hidden, path: autoExe(), args: on && hidden ? ['--hidden'] : [] });
+    return { ok: true };
+  } catch (e) { return { ok: false, error: 'This computer would not let the program start with it (' + String(e && e.message || e).slice(0, 80) + ').' }; }
+}
+function autoActual() {
+  try {
+    if (process.platform === 'linux' || autoTestDir()) return fs.existsSync(autoLinuxFile());
+    return app.getLoginItemSettings({ path: autoExe(), args: settings.startHidden ? ['--hidden'] : [] }).openAtLogin === true;
+  } catch (e) { return false; }
+}
+// was this copy started by the computer's start-up (asked to stay out of sight)?
+function startedHidden() {
+  if (process.argv.includes('--hidden')) return true;
+  try { return process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin === true && settings.startHidden === true; } catch (e) { return false; }
+}
+ipcMain.handle('app:autostart:set', (event, x) => {
+  checkSender(event);
+  x = x && typeof x === 'object' ? x : {};
+  const on = x.enabled === true, hidden = on && x.hidden === true;
+  if (hidden && !ensureTray()) return { ok: false, error: 'Starting out of sight needs a tray icon, and this computer would not give the app one. (On Linux, the desktop needs a system tray; GNOME needs the "AppIndicator" extension.)' };
+  const r = autoApply(on, hidden);
+  if (!r.ok) return r;
+  settings.autoStart = on; settings.startHidden = hidden;
+  if (hidden && !settings.closeToTray) { settings.closeToTray = true; try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(false); } catch (e) { /* ignore */ } }   // out of sight means "keep running in the tray"
+  try { writeSettings(settings); } catch (e) { return { ok: false, error: 'The setting could not be saved.' }; }
+  return { ok: true, autoStart: settings.autoStart, startHidden: settings.startHidden, closeToTray: settings.closeToTray };
+});
 ipcMain.handle('app:settings:get', (event) => { checkSender(event); let gpuState = 'unknown';
   try {
     if (!gpuWanted) gpuState = 'off';
@@ -1444,7 +1590,7 @@ ipcMain.handle('app:settings:get', (event) => { checkSender(event); let gpuState
       gpuState = v.some((x) => /^enabled/.test(x)) ? 'on' : (v.length ? 'software' : 'unknown');
     }
   } catch (e) { /* unknown */ }
-  return { ok: true, closeToTray: settings.closeToTray, platform: process.platform, gpu: settings.gpu !== false, gpuRunning: gpuWanted, gpuState: gpuState, gpuAutoOff: settings.gpu === false && settings.gpuAutoOff === true, theme: cleanTheme(settings.theme) };
+  return { ok: true, autoStart: settings.autoStart === true && autoActual(), autoStartOk: autoSupported(), startHidden: settings.startHidden === true, closeToTray: settings.closeToTray, platform: process.platform, gpu: settings.gpu !== false, gpuRunning: gpuWanted, gpuState: gpuState, gpuAutoOff: settings.gpu === false && settings.gpuAutoOff === true, theme: cleanTheme(settings.theme) };
 });
 ipcMain.handle('app:theme:set', (event, t) => {
   checkSender(event);
@@ -1514,7 +1660,9 @@ app.on('child-process-gone', (e, details) => {
 });
 const windowState = require('./window-state');
 function windowStateFile() { return path.join(app.getPath('userData'), 'window-state.json'); }
+let hiddenBoot = false;   // set once at start-up when the computer started the program out of sight
 function createWindow() {
+  const hideNow = hiddenBoot; hiddenBoot = false;
   // open on the same screen, at the same size, as last time (an unplugged screen falls back to the main one)
   let place = { width: 1400, height: 900, maximized: false };
   try {
@@ -1529,6 +1677,7 @@ function createWindow() {
     minWidth: 700,
     minHeight: 500,
     backgroundColor: winBg(),
+    show: !hideNow,
     title: 'Dashboard Hub',
     autoHideMenuBar: true,
     webPreferences: {
@@ -1539,7 +1688,7 @@ function createWindow() {
     }
   });
 
-  if (place.maximized) mainWindow.maximize();
+  if (place.maximized) { if (hideNow) mainWindow.once('show', () => { try { mainWindow.maximize(); } catch (e) { /* ignore */ } }); else mainWindow.maximize(); }
 
   // ---- graphics safety net ----
   // 1) the page is told whenever the window cannot be seen (hidden in the tray, minimised), so it stops drawing
@@ -1636,6 +1785,8 @@ app.whenReady().then(() => {
   settings = readSettings();
   applyTheme(settings.theme);
   try { webMod().autoStart().catch(() => {}); } catch (e) { /* the page stays off */ }
+  if (settings.autoStart && autoSupported()) autoApply(true, settings.startHidden);        // keeps the start-up entry pointing at this copy after an update or a move
+  if (startedHidden() && settings.autoStart) { if (settings.startHidden && ensureTray()) hiddenBoot = true; else hiddenBoot = false; }
   startWithLock((locked) => {
     if (locked) { app.on('second-instance', showWindow); ensureTray(); }
     pmExt.load().catch(() => {}).then(() => createWindow());   // the password manager extension (if any) is ready before the panels load

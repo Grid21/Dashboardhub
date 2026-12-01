@@ -45,7 +45,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const errors = []; page.on('pageerror', (x) => errors.push(String(x)));
   await page.waitForSelector('#tabMap');
   const queue = (...a) => app.evaluate((_, q) => { global.__q.push(...q); }, a);
-  await page.click('#settingsBtn'); await page.click('#toolsMenuBtn'); await sleep(300);
+  await page.click('#settingsBtn'); await page.evaluate(() => document.getElementById('toolsMenuBtn').click()); await sleep(300);
   check('the Update file tools window opens from Settings', await page.evaluate(() => document.getElementById('toolsDialog').open));
   check('Settings menu closed itself', await page.evaluate(() => { const b = document.getElementById('toolsMenuBtn'); return b.offsetParent === null; }));
   const outParent = fs.mkdtempSync(path.join(os.tmpdir(), 'tlo-'));

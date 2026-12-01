@@ -1,0 +1,64 @@
+'use strict';
+//   xvfb-run -a node test/flyout-menu-test.js
+// The Settings menu keeps the less-used options in flyout sub-menus and scrolls when the window is short.
+const path = require('path'), fs = require('fs'), os = require('os');
+const { _electron } = require(process.env.PLAYWRIGHT_DIR || '/home/claude/.npm-global/lib/node_modules/playwright');
+const ROOT = path.join(__dirname, '..');
+let passed = 0, failed = 0;
+function check(n, ok, d) { if (ok) { passed++; console.log('  ok    ' + n); } else { failed++; console.log('  FAIL  ' + n + (d !== undefined ? '   -> ' + d : '')); } }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => {
+  const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'fly-'));
+  const app = await _electron.launch({ executablePath: path.join(ROOT, 'node_modules/electron/dist/electron'), args: [ROOT, '--no-sandbox', '--user-data-dir=' + ud] });
+  const page = await app.firstWindow(); await page.waitForLoadState('domcontentloaded'); await sleep(900);
+  const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
+  const vis = (sel) => page.evaluate((s) => { const e = document.querySelector(s); if (!e) return false; const r = e.getBoundingClientRect(); return !e.hidden && r.width > 0 && r.height > 0; }, sel);
+  const inView = (sel) => page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }, sel);
+  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.setSize(1300, 900); });
+  await sleep(500);
+  await page.click('#settingsBtn'); await sleep(400);
+  check('the Settings menu opens', await vis('#profilesMenu'));
+  check('the options that moved are hidden until you open their flyout', !(await vis('#trayCheck')) && !(await vis('#profileNew')) && !(await vis('#pxeMenuBtn')) && !(await vis('#pulseCheck')));
+  check('the everyday items stay in the main menu', await vis('#hubsMenuBtn') && await vis('#webMenuBtn') && await vis('#securityMenuBtn') && await vis('#backupBtn') && await vis('#themeSelect'));
+  const mh = await page.evaluate(() => document.getElementById('profilesMenu').getBoundingClientRect().height);
+  check('the main menu is much shorter than before (under 560 px)', mh < 560, String(mh));
+  await page.click('[data-fly="flyStartup"]'); await sleep(300);
+  check('clicking "Startup & window" opens its flyout beside the menu', await vis('#flyStartup') && await vis('#trayCheck') && await vis('#autoStartCheck') && await vis('#gpuCheck'));
+  check('the flyout is fully on screen and does not cover the menu item', await inView('#flyStartup') && await page.evaluate(() => { const f = document.getElementById('flyStartup').getBoundingClientRect(), t = document.querySelector('[data-fly="flyStartup"]').getBoundingClientRect(); return f.right <= t.left + 1 || f.left >= t.right - 1; }));
+  check('the trigger says it is open', (await page.getAttribute('[data-fly="flyStartup"]', 'aria-expanded')) === 'true');
+  await page.click('[data-fly="flyBehave"]'); await sleep(300);
+  check('opening another flyout closes the first', !(await vis('#flyStartup')) && await vis('#flyBehave') && await vis('#pulseCheck'));
+  const before = await page.evaluate(() => document.getElementById('pulseCheck').checked);
+  await page.click('#pulseCheck'); await sleep(300);
+  check('a setting inside a flyout works and the menu stays open', (await page.evaluate(() => document.getElementById('pulseCheck').checked)) !== before && await vis('#profilesMenu') && await vis('#flyBehave'));
+  await page.click('[data-fly="flyMore"]'); await sleep(300);
+  check('"More tools" holds the server, password manager, network boot and update-file tools', await vis('#bmcMenuBtn') && await vis('#pmMenuBtn') && await vis('#pxeMenuBtn') && await vis('#toolsMenuBtn'));
+  await page.click('[data-fly="flyProfile"]'); await sleep(300);
+  check('"Profile actions" holds new / duplicate / rename / lock / remove', await vis('#profileNew') && await vis('#profileDuplicate') && await vis('#profileRename') && await vis('#profileLock') && await vis('#profileRemove'));
+  await page.click('#profileNew'); await sleep(500);
+  check('a button inside a flyout still does its job (opens the New profile window)', await page.evaluate(() => Array.from(document.querySelectorAll('dialog')).some((d) => d.open)));
+  await page.keyboard.press('Escape'); await sleep(300);
+  check('the menu and its flyouts are closed after that', !(await vis('#profilesMenu')) && !(await vis('#flyProfile')));
+  await page.click('#settingsBtn'); await sleep(300);
+  await page.click('[data-fly="flyStartup"]'); await sleep(300);
+  await page.keyboard.press('Escape'); await sleep(300);
+  check('Escape closes just the flyout first', !(await vis('#flyStartup')) && await vis('#profilesMenu'));
+  await page.hover('[data-fly="flyBehave"]'); await sleep(400);
+  check('pointing at a trigger opens its flyout too', await vis('#flyBehave'));
+  await page.hover('#hubsMenuBtn'); await sleep(600);
+  check('pointing at another menu item closes the flyout', !(await vis('#flyBehave')));
+  await page.click('[data-fly="flyStartup"]'); await sleep(300);
+  await page.mouse.click(5, 400); await sleep(300);
+  check('clicking elsewhere closes the menu and the flyouts', !(await vis('#profilesMenu')) && !(await vis('#flyStartup')));
+  // a short window: the menu scrolls and the flyout still fits
+  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.setMinimumSize(300, 300); w.setSize(1300, 380); });
+  await sleep(600);
+  await page.click('#settingsBtn'); await sleep(400);
+  const sc = await page.evaluate(() => { const m = document.getElementById('profilesMenu'); return { oy: getComputedStyle(m).overflowY, sh: m.scrollHeight, ch: m.clientHeight, bottom: m.getBoundingClientRect().bottom, vh: innerHeight }; });
+  check('when the menu is taller than the window it scrolls and stays on screen', sc.oy === 'auto' && sc.sh > sc.ch && sc.bottom <= sc.vh + 1, JSON.stringify(sc));
+  await page.click('[data-fly="flyStartup"]'); await sleep(300);
+  check('the flyout still fits a short window', await inView('#flyStartup'));
+  check('no page errors', errors.length === 0, errors.join(' | '));
+  await app.close();
+  console.log('\n' + passed + ' passed, ' + failed + ' failed'); process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

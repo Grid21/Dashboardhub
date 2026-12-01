@@ -42,33 +42,48 @@
           <div class="menu-head">Network profile</div>
           <div id="profileChoices"></div>
           <div class="profile-menu-sep"></div>
+          <button type="button" class="fly-trigger" role="menuitem" aria-haspopup="true" aria-expanded="false" data-fly="flyProfile" title="New, duplicate, rename, lock or remove a network profile">Profile actions</button>
+          <div class="fly" id="flyProfile" role="menu" aria-label="Profile actions" hidden>
           <button type="button" id="profileNew" role="menuitem">New profile...</button>
           <button type="button" id="profileDuplicate" role="menuitem">Duplicate profile...</button>
           <button type="button" id="profileRename" role="menuitem">Rename profile...</button>
           <button type="button" id="profileLock" role="menuitem" title="A locked profile's map is never changed by scans or router checks">Lock map</button>
           <button type="button" id="profileRemove" role="menuitem">Remove profile</button>
+          </div>
           <div class="profile-menu-sep"></div>
-          <button type="button" id="bmcMenuBtn" role="menuitem" title="Status and power control for servers with iLO, iDRAC or another BMC">Server management (iLO / iDRAC)...</button>
           <button type="button" id="hubsMenuBtn" role="menuitem" title="Check on and manage Dashboard Hub servers, such as the Docker version">Remote servers...</button>
           <button type="button" id="webMenuBtn" role="menuitem" title="Look at your panels, map and uptime from a phone or another computer">Phone and browser access...</button>
+          <button type="button" id="securityMenuBtn" role="menuitem" title="Choose what panels may do, and limit scanning, router connections and SNMP">Security settings...</button>
+          <button type="button" id="backupBtn" role="menuitem" title="Export or import your panels, servers, notes and network profiles">Backup...</button>
+          <button type="button" class="fly-trigger" role="menuitem" aria-haspopup="true" aria-expanded="false" data-fly="flyMore" title="Server management, password manager, network boot and update file tools">More tools</button>
+          <div class="fly" id="flyMore" role="menu" aria-label="More tools" hidden>
+          <button type="button" id="bmcMenuBtn" role="menuitem" title="Status and power control for servers with iLO, iDRAC or another BMC">Server management (iLO / iDRAC)...</button>
           <button type="button" id="pmMenuBtn" role="menuitem" title="Bring your own password manager into the panels (optional)">Password manager for panels...</button>
           <button type="button" id="pxeMenuBtn" role="menuitem" title="Boot another computer from this one over the network (PXE): live and rescue discs, no USB stick needed">Network boot (PXE)...</button>
           <button type="button" id="toolsMenuBtn" role="menuitem" title="Unpack a .hubupdate file into its source files, or pack a folder back into a .hubupdate file">Update file tools (unpack / pack)...</button>
-          <button type="button" id="securityMenuBtn" role="menuitem" title="Choose what panels may do, and limit scanning, router connections and SNMP">Security settings...</button>
-          <button type="button" id="backupBtn" role="menuitem" title="Export or import your panels, servers, notes and network profiles">Backup...</button>
+          </div>
           <div class="profile-menu-sep"></div>
           <label class="menu-check menu-select" title="Colours of every Dashboard Hub window. Automatic follows your computer's light or dark setting."><span>Colours</span> <select id="themeSelect"><option value="auto">Automatic (follow my computer)</option><option value="light">Light</option><option value="dark">Dark</option><option value="tron">Tron Legacy (neon)</option></select></label>
+          <button type="button" class="fly-trigger" role="menuitem" aria-haspopup="true" aria-expanded="false" data-fly="flyStartup" title="Keep running in the background, start with the computer, graphics card">Startup &amp; window</button>
+          <div class="fly" id="flyStartup" role="menu" aria-label="Startup and window" hidden>
           <label class="menu-check" title="Closing the window (X) hides Dashboard Hub in the system tray instead of quitting"><input type="checkbox" id="trayCheck"> Keep running in the background when I close the window (X)</label>
           <div class="menu-note" id="trayHint"></div>
+          <label class="menu-check" title="Dashboard Hub opens by itself when you sign in to this computer"><input type="checkbox" id="autoStartCheck"> Start Dashboard Hub when this computer starts</label>
+          <label class="menu-check" id="startHiddenRow" title="At start-up the window stays out of sight and only the tray icon shows. Click the icon to open it. Needs 'keep running in the background', which is switched on for you."><input type="checkbox" id="startHiddenCheck"> &nbsp;&nbsp;Start out of sight (tray icon only)</label>
+          <div class="menu-note" id="autoStartHint"></div>
           <label class="menu-check" title="Use the graphics card (GPU) to draw the 3D map and panels. Switch off only if the app looks broken or flickers."><input type="checkbox" id="gpuCheck"> Use the graphics card (GPU) for smoother drawing</label>
           <div class="menu-note" id="gpuHint"></div>
           <button type="button" id="gpuRestart" role="menuitem" hidden>Restart now to apply</button>
+          </div>
+          <button type="button" class="fly-trigger" role="menuitem" aria-haspopup="true" aria-expanded="false" data-fly="flyBehave" title="Map line blinking, panel reloading and sleeping, update checks">Behaviour &amp; updates</button>
+          <div class="fly" id="flyBehave" role="menu" aria-label="Behaviour and updates" hidden>
           <label class="menu-check" title="The green lines on the network map fade gently in and out, like link lights on a switch. Untick for steady lines."><input type="checkbox" id="pulseCheck" checked> Gently blink the network lines on the map</label>
           <label class="menu-check" title="When a panel cannot load or its page crashes, Dashboard Hub reloads it by itself (waiting a little longer each time). Untick to reload by hand."><input type="checkbox" id="panelAutoCheck" checked> Reload a panel by itself when it fails</label>
           <label class="menu-check" title="A panel's web page uses memory and a process of its own. When you have been away from the Panels tab (or the window has been hidden) for 5 minutes, the pages go to sleep and wake again when you come back. Untick to keep them running."><input type="checkbox" id="panelSleepCheck" checked> Let panels sleep when I am away for 5 minutes (saves memory)</label>
           <label class="menu-check" title="Once in a while, ask GitHub whether a newer Dashboard Hub exists. Nothing is installed unless you click Install."><input type="checkbox" id="updAuto"> Check for new versions automatically (contacts GitHub)</label>
           <button type="button" id="updCheckNow" role="menuitem">Check for updates now</button>
           <div class="menu-note" id="updHint"></div>
+          </div>
           <div class="menu-note" id="settingsMsg"></div>
         </div>
       </div>
@@ -109,6 +124,8 @@
     <div id="netGuard" class="net-guard hidden" role="alert"></div>
     <div class="map-bar">
       <button id="mapBwBtn" type="button" aria-expanded="false" title="Show or hide live upload and download speeds for your network">&#9201; Bandwidth</button>
+      <button id="mapLatBtn" type="button" aria-expanded="false" title="Show or hide live ping graphs (delay and lost replies) for your router, the internet and machines you pick">&#128200; Latency</button>
+      <button id="mapPktBtn" type="button" aria-expanded="false" title="Watch the network traffic of this computer (needs Wireshark installed)">&#128225; Packets</button>
       <button id="mapListBtn" type="button" title="Show a list of all machines, to select several and set their type, connection and group at once">&#9776; Devices</button>
       <label>Network
         <select id="mapIface"></select>
@@ -158,6 +175,7 @@
           <button id="mapTop" type="button" title="Look straight down on the map">Top view</button>
           <button id="mapReset" type="button" title="Back to the starting camera angle">Reset view</button>
           <button id="mapTidy" type="button" title="Put every machine back in a neat spiral around the router">Tidy up</button>
+          <button id="mapIdentify" type="button" title="Ask every machine that has no brand or model about itself (Bonjour, UPnP, SNMP, its web page) and fill in what it says. Nothing you typed is changed.">Identify unknowns</button>
         </div>
       </div>
       <label class="check-inline"><input type="checkbox" id="mapOffline" checked> Show offline</label>
@@ -177,6 +195,8 @@
         <div id="mapToasts" class="map-toasts"></div>
         <div id="mapList" class="map-list closed" aria-hidden="true"></div>
         <div id="bwPanel" class="bw-panel closed" aria-hidden="true" role="region" aria-label="Bandwidth Monitor"></div>
+        <div id="pktPanel" class="bw-panel pkt-panel closed" aria-hidden="true" role="region" aria-label="Packets"></div>
+        <div id="latPanel" class="bw-panel lat-panel closed" aria-hidden="true" role="region" aria-label="Latency graphs"></div>
       </div>
       <aside id="mapSide" class="map-side"></aside>
     </div>

@@ -12,7 +12,7 @@
     tabPanels: $('tabPanels'), tabMap: $('tabMap'), view: $('mapView'), wrap: $('mapWrap'),
     iface: $('mapIface'), cidr: $('mapCidr'), router: $('mapRouter'), mode: $('mapMode'),
     scan: $('mapScan'), stop: $('mapStop'), status: $('mapStatus'), progress: $('mapProgress'), bar: $('mapProgressBar'),
-    connect: $('mapConnect'), cable: $('mapCable'), top: $('mapTop'), reset: $('mapReset'), tidy: $('mapTidy'), offline: $('mapOffline'), gCluster: $('mapGroupMove'), gCircles: $('mapGroupCircles'),
+    connect: $('mapConnect'), cable: $('mapCable'), top: $('mapTop'), reset: $('mapReset'), tidy: $('mapTidy'), identify: $('mapIdentify'), offline: $('mapOffline'), gCluster: $('mapGroupMove'), gCircles: $('mapGroupCircles'),
     hint: $('mapHint'), legend: $('mapLegend'), tip: $('mapTip'), empty: $('mapEmpty'), side: $('mapSide'),
     list: $('mapList'), listBtn: $('mapListBtn'), alerts: $('mapAlerts'), services: $('mapServices'), toasts: $('mapToasts'),
     live: $('mapLive'), liveDot: $('mapLiveDot'), liveText: $('mapLiveText'), addSwitch: $('mapAddSwitch')
@@ -1894,7 +1894,27 @@
     out.queries = q.slice(0, 3);
     return out;
   }
-  function identifyBox(d, parent, onBrand) {
+  // Asks the machine about itself and fills in only the blanks (never overwrites what the person typed).
+  function applyProbe(d, res) {
+    const filled = [];
+    if (!res) return filled;
+    d.info = d.info || {};
+    if (res.brand && !d.info.brand) { d.info.brand = String(res.brand).slice(0, 60); filled.push('brand'); }
+    if (res.model && !d.info.model) { d.info.model = String(res.model).slice(0, 60); filled.push('model'); }
+    if (res.name && !d.label && !d.isRouter) { d.label = String(res.name).slice(0, 60); filled.push('name'); }
+    if (res.webUrl && !d.info.webUrl && /^https?:\/\//.test(res.webUrl)) { d.info.webUrl = res.webUrl; filled.push('web address'); }
+    const cur = d.os && d.os.id;
+    if (res.os && OS_NAMES[res.os] && !d.osOverride && !d.isRouter && (!cur || cur === 'unknown') && res.confidence !== 'low' && res.confidence !== 'none') { d.osOverride = res.os; filled.push('kind of device'); }
+    if (filled.length && !d.info.notes && res.evidence && res.evidence.length) { d.info.notes = ('Identified automatically: ' + (res.kindLabel ? res.kindLabel + '. ' : '') + res.evidence.slice(0, 3).join('; ')).slice(0, 300); filled.push('notes'); }
+    return filled;
+  }
+  async function probeDevice(d) {
+    if (!window.netApi || !window.netApi.probe || !d.ip) return { ok: false, error: 'Not available.' };
+    return window.netApi.probe(d.ip, (d.ports || []).map((p) => p.port));
+  }
+  let identifyRun = null;
+  const probes = {};   // what each machine answered, per machine; kept when the side pane is redrawn
+  function identifyBox(d, parent, onInfo) {
     const wrap = el('div', 'identify');
     const open = btn('Help me identify this', () => { body.hidden = !body.hidden; idState.key = body.hidden ? '' : d.key; open.textContent = body.hidden ? 'Help me identify this' : 'Hide the identify help'; }, 'secondary');
     open.id = 'idHelpBtn';
@@ -1902,6 +1922,39 @@
     if (idState.key === d.key) { body.hidden = false; open.textContent = 'Hide the identify help'; }
     const c = identifyClues(d);
     body.appendChild(el('p', 'small-note', 'Here is everything Dashboard Hub knows about this machine, and some ways to find out more. Nothing is sent anywhere until you press one of the search buttons.'));
+    if (d.ip && window.netApi && window.netApi.probe) {
+      body.appendChild(el('h4', null, 'Asking the device itself'));
+      const pOut = el('div', 'id-probe'); pOut.id = 'idProbe';
+      const showProbe = () => {
+        pOut.textContent = '';
+        const P = probes[d.key]; if (!P) return;
+        if (P.status === 'running') { pOut.appendChild(el('p', 'small-note', 'Asking the device about itself over your network (up to 10 seconds)…')); return; }
+        if (P.error) { pOut.appendChild(el('p', 'small-note bad', P.error)); return; }
+        const r = P.res; if (!r) return;
+        if (r.confidence === 'none' && !r.evidence.length) { pOut.appendChild(el('p', 'small-note', 'The device did not answer any of the questions it could be asked (Bonjour, UPnP, SNMP, web page, security certificate). Many phones and tiny gadgets stay silent like this. Use the clues and searches below, or the unplug test.')); return; }
+        const head = [r.brand, r.model].filter(Boolean).join(' ');
+        pOut.appendChild(el('p', null, 'It says it is: ' + (head || 'not clear') + (r.kindLabel ? ' (' + r.kindLabel + ')' : '') + (r.name ? ', called "' + r.name + '"' : '') + '. Confidence: ' + r.confidence + '.'));
+        pOut.appendChild(el('p', 'small-note', P.filled.length ? 'Filled in automatically: ' + P.filled.join(', ') + '. Anything you had typed was left alone.' : 'Nothing new to fill in (what you already entered was left alone).'));
+        if (r.evidence.length) { const ul = el('ul'); r.evidence.forEach((t) => ul.appendChild(el('li', null, t))); pOut.appendChild(ul); }
+      };
+      const run = async (force) => {
+        const old = probes[d.key];
+        if (old && old.status === 'running') { showProbe(); return; }
+        if (!force && old && old.status === 'done' && Date.now() - old.at < 600000) { showProbe(); return; }
+        const P = probes[d.key] = { status: 'running', res: null, filled: [], error: '', at: Date.now() }; showProbe();
+        const r = await probeDevice(d);
+        P.at = Date.now(); P.status = 'done';
+        if (!r || !r.ok) { P.error = (r && r.error) || 'The question did not work.'; renderSide(); return; }
+        P.res = r.result; P.filled = applyProbe(d, r.result);
+        if (P.filled.length) { save(); queueSync(); }
+        renderSide();
+      };
+      const again = btn('Ask again', () => run(true), 'secondary'); again.id = 'idProbeAgain';
+      body.appendChild(pOut); body.appendChild(again);
+      showProbe();
+      if (!body.hidden || idState.key === d.key) setTimeout(() => { if (!body.hidden) run(false); }, 0);
+      open.addEventListener('click', () => { if (!body.hidden) run(false); });
+    }
     body.appendChild(el('h4', null, 'What we know'));
     const ul = el('ul'); c.facts.forEach((t) => ul.appendChild(el('li', null, t))); body.appendChild(ul);
     body.appendChild(el('h4', null, 'What it might be'));
@@ -1916,7 +1969,7 @@
       if (!L.ok) { res.textContent = L.error || 'The lookup did not work.'; return; }
       if (!L.name) { res.textContent = 'The online list has no entry for this address either. That usually means a very small or new maker, or a made-up address.'; return; }
       res.appendChild(document.createTextNode('The online list says: ' + L.name + '. '));
-      res.appendChild(btn('Use as brand', () => { onBrand(L.name); idState.look = null; }, 'secondary'));
+      res.appendChild(btn('Use as brand', () => { onInfo('brand', L.name); idState.look = null; }, 'secondary'));
     };
     showLook();
     const canOnline = d.mac && !c.privateMac && window.netApi && window.netApi.maker;
@@ -1992,7 +2045,7 @@
       box.appendChild(el('p', 'small-note', d.ip ? 'No web interface was found on the common ports. If it has one, type its address below.' : 'Type what you know about it below. Give it an IP address (in the Edit section) to let scans find more.'));
     }
     if (hint) box.appendChild(el('p', 'small-note', 'Looks like: ' + hint + (d.vendor ? ' (from the maker "' + d.vendor + '" and what it answers)' : '')));
-    identifyBox(d, box, (name) => { d.info.brand = String(name).slice(0, 60); save(); queueSync(); renderSide(); });
+    identifyBox(d, box, (k, v) => { d.info[k] = String(v).slice(0, 60); save(); queueSync(); renderSide(); });
     const mk = (label, key, ph, max) => {
       const i = el('input'); i.type = 'text'; i.maxLength = max; i.placeholder = ph; i.value = d.info[key] || '';
       i.addEventListener('change', () => {
@@ -3310,6 +3363,25 @@
     if (els.cable) els.cable.addEventListener('click', () => setConnectMode(connectMode !== 'cable', 'cable'));
     els.top.addEventListener('click', () => fitView(true));
     els.reset.addEventListener('click', () => fitView(false));
+    if (els.identify) els.identify.addEventListener('click', async () => {
+      if (identifyRun) { identifyRun.stop = true; els.identify.textContent = 'Stopping…'; return; }
+      const todo = devices().filter((d) => d && !d.isRouter && !d.self && d.ip && d.online !== false && !(d.info && d.info.brand && d.info.model));
+      if (!todo.length) { setStatus('Every machine already has a brand and model, or is offline.'); return; }
+      const run = identifyRun = { stop: false }; els.identify.textContent = 'Stop identifying'; let done = 0, filledAny = 0, machines = 0;
+      const next = async () => {
+        while (todo.length && !run.stop) {
+          const d = todo.shift();
+          setStatus('Asking machines about themselves: ' + done + ' of ' + (done + todo.length + 1) + '…');
+          const r = await probeDevice(d).catch(() => null);
+          done++;
+          if (r && r.ok) { const f = applyProbe(d, r.result); probes[d.key] = { status: 'done', res: r.result, filled: f, error: '', at: Date.now() }; if (f.length) { filledAny += f.length; machines++; } }
+        }
+      };
+      await Promise.all([next(), next(), next()]);
+      identifyRun = null; els.identify.textContent = 'Identify unknowns';
+      if (machines) { save(); queueSync(); renderSide(); }
+      setStatus((run.stop ? 'Stopped. ' : '') + 'Asked ' + done + ' machines. Filled in ' + filledAny + ' details on ' + machines + ' of them. Silent machines (many phones and gadgets) cannot be identified this way.');
+    });
     els.tidy.addEventListener('click', () => { if (confirm('Move every machine back to its neat starting position? Your own layout will be lost.')) tidy(); });
     els.offline.addEventListener('change', () => { net.showOffline = els.offline.checked; save(); queueSync(); });
     els.gCluster.checked = net.groupCluster !== false;
@@ -3400,7 +3472,7 @@
     // a plain copy for the phone and browser page (see Settings, Phone and browser access)
     webData: function () {
       return {
-        devices: Object.keys(net.devices).map((k) => { const d = net.devices[k]; return { key: d.key, name: d.isRouter && !d.label ? 'Router' : title(d), label: d.label || '', ip: d.ip, mac: d.mac || '', vendor: d.vendor || '', os: d.os && d.os.id !== 'unknown' ? d.os.label : '', group: d.group || '', online: d.online !== false, isRouter: !!d.isRouter, self: !!d.self, x: d.pos ? d.pos.x : 0, z: d.pos ? d.pos.z : 0, lastSeen: d.lastSeen, onlineSince: d.onlineSince, ports: d.ports }; }),
+        devices: Object.keys(net.devices).map((k) => { const d = net.devices[k]; return { key: d.key, name: d.isRouter && !d.label ? 'Router' : title(d), label: d.label || '', ip: d.ip, mac: d.mac || '', vendor: d.vendor || '', os: d.os && d.os.id !== 'unknown' ? d.os.label : '', osId: effectiveOs(d), group: d.group || '', online: d.online !== false, isRouter: !!d.isRouter, self: !!d.self, x: d.pos ? d.pos.x : 0, z: d.pos ? d.pos.z : 0, lastSeen: d.lastSeen, onlineSince: d.onlineSince, ports: d.ports }; }),
         links: net.links.map((l) => ({ a: l.a, b: l.b, cable: l.cable === true, wireless: l.wireless === true })),
         opts: { groupCircles: net.groupCircles !== false, groupCluster: net.groupCluster !== false }
       };

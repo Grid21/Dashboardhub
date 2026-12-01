@@ -94,6 +94,25 @@ function req(port, method, p, body, cookie, headers) {
   r = await req(p4, 'POST', '/api/login', { code: 'lock test code' });
   check('after 5 wrong codes even the right one is paused for a while', last.code === 401 && r.code === 429 && /Try again/.test(r.json.error));
   await w4.stop();
+  // remember me
+  const w5 = mk(); const p5 = await freePort(); await w5.setPort(p5); await w5.setOn(true);
+  let rr = await req(p5, 'POST', '/api/login', { code: 'another code 1' });
+  check('normal sign-in lasts 12 hours', /Max-Age=43200/.test(rr.headers['set-cookie'][0]));
+  rr = await req(p5, 'POST', '/api/login', { code: 'another code 1', remember: true });
+  const ck = rr.headers['set-cookie'][0].split(';')[0];
+  check('"Remember me" lasts 30 days', /Max-Age=2592000/.test(rr.headers['set-cookie'][0]) && rr.json.remembered === true);
+  const rdisk = fs.readFileSync(file, 'utf8');
+  check('the remembered sign-in is stored only as a fingerprint, not the token', rdisk.indexOf(ck.split('=')[1]) < 0 && /"remember":\{"[0-9a-f]{64}":\d+/.test(rdisk));
+  await w5.stop();
+  const w6 = mk(); await w6.autoStart();
+  check('a remembered sign-in still works after a restart', (await req(w6.status().port, 'GET', '/api/state', null, ck)).code === 200);
+  await req(w6.status().port, 'POST', '/api/logout', '{}', ck, { 'X-Dashboard-Hub': '1' });
+  check('signing out forgets it', (await req(w6.status().port, 'GET', '/api/state', null, ck)).code === 401 && !/"remember":\{"/.test(fs.readFileSync(file, 'utf8')));
+  rr = await req(w6.status().port, 'POST', '/api/login', { code: 'another code 1', remember: true });
+  const ck2 = rr.headers['set-cookie'][0].split(';')[0];
+  w6.setCode('brand new code 2');
+  check('changing the code forgets every remembered sign-in', (await req(w6.status().port, 'GET', '/api/state', null, ck2)).code === 401);
+  await w6.stop();
   // cleaning
   const huge = remote.webCleanSnapshot({ panels: Array(500).fill({ name: 'a', url: 'http://a' }), devices: Array(3000).fill({ key: 'k', name: 'n' }), links: Array(9000).fill({ a: 'x', b: 'y' }) });
   check('what is shared is kept small', huge.panels.length === 200 && huge.devices.length === 1500 && huge.links.length === 4000);

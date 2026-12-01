@@ -191,6 +191,16 @@ async function waitFor(fn, ms) { const end = Date.now() + ms; while (Date.now() 
   r = await D({ op: 'add', ip: '10.77.0.5', name: 'Far away NAS', group: 'Remote' });
   check('a machine can be added by hand', r.json.ok === true && r.json.added === 'ip:10.77.0.5', JSON.stringify(r.json));
   check('it shows on the map, offline because it does not answer', (await req(port, 'GET', '/api/state', null, cookie)).json.snapshot.devices.some((d) => d.key === 'ip:10.77.0.5' && d.name === 'Far away NAS' && d.group === 'Remote' && d.online === false));
+  {
+    const snapD = async () => (await req(port, 'GET', '/api/state', null, cookie)).json.snapshot.devices;
+    await D({ op: 'save', changes: [{ key: 'ip:10.77.0.5', x: 40, z: 40 }] });
+    await D({ op: 'add', ip: '10.77.0.6', name: 'Remote two', group: 'Remote' });
+    await D({ op: 'add', ip: '10.77.0.7', name: 'Remote three', group: 'Remote' });
+    const ds = await snapD(), a1 = ds.find((d) => d.key === 'ip:10.77.0.5'), a2 = ds.find((d) => d.key === 'ip:10.77.0.6'), a3 = ds.find((d) => d.key === 'ip:10.77.0.7');
+    check('a machine added to a group is placed beside that group, not out on the spiral', !!a2 && Math.hypot(a2.x - a1.x, a2.z - a1.z) < 12, a2 && JSON.stringify([a1.x, a1.z, a2.x, a2.z]));
+    check('machines added to a group do not land on top of each other', !!a3 && Math.hypot(a3.x - a2.x, a3.z - a2.z) >= 2.5 && Math.hypot(a3.x - a1.x, a3.z - a1.z) >= 2.5);
+    await D({ op: 'forget', key: 'ip:10.77.0.6' }); await D({ op: 'forget', key: 'ip:10.77.0.7' });
+  }
   check('adding the same address twice is refused', (await D({ op: 'add', ip: '10.77.0.5' })).json.ok === false);
   check('the router cannot be forgotten', (await D({ op: 'forget', key: 'router' })).json.ok === false);
   check('an online scanned device cannot be forgotten (ignore it instead)', (await D({ op: 'forget', key: host.key })).json.ok === (host.online ? false : true));

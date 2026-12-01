@@ -62,6 +62,7 @@ ssh-poll.js
 styles.css
 test/about-test.js
 test/alert-types-test.js
+test/autostart-test.js
 test/backup-profiles-test.js
 test/bandwidth-test.js
 test/bmc-test.js
@@ -83,6 +84,7 @@ test/find-test.js
 test/fixtures/docker-1.29.1/boot.js
 test/fixtures/docker-1.29.1/server.js
 test/fixtures/docker-1.29.1/updater.js
+test/flyout-menu-test.js
 test/folder-harness.js
 test/folder-test.js
 test/fullscreen-test.js
@@ -94,7 +96,9 @@ test/groups-shot.js
 test/groups-shot2.js
 test/groups-test.js
 test/guard-test.js
+test/identify-probe-test.js
 test/identify-ui-test.js
+test/latency-test.js
 test/layout-shift-test.js
 test/livetext-test.js
 test/manual-test.js
@@ -107,6 +111,7 @@ test/notif-center-test.js
 test/notif-history-test.js
 test/notif-logging-test.js
 test/offline-lines-test.js
+test/packets-test.js
 test/panel-sleep-test.js
 test/perf-probe.js
 test/ping-count-test.js

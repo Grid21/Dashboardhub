@@ -68,7 +68,7 @@ const launch = async () => {
   // duplicate A -> the copy gets its own copy of A's links
   await page.evaluate((id) => window.hubProfilesSwitch(id), A); await sleep(800);
   await page.click('#settingsBtn'); await sleep(300);
-  await page.click('#profileDuplicate'); await sleep(300);
+  await page.evaluate(() => document.getElementById('profileDuplicate').click()); await sleep(300);
   await page.fill('#profileNameInput', 'A copy'); await page.click('#profileConfirm'); await sleep(1500);
   const C = await page.evaluate(() => state.activeProfileId);
   l = await page.evaluate(() => window.connApi.list());
@@ -77,7 +77,7 @@ const launch = async () => {
   check('the server logins were copied too', (await page.evaluate(() => window.bmcApi.list())).list.length === 1);
   // remove the copy: its links go, A's stay
   await page.click('#settingsBtn'); await sleep(300);
-  await page.click('#profileRemove'); await sleep(300); await page.click('#profileConfirm'); await sleep(1500);
+  await page.evaluate(() => document.getElementById('profileRemove').click()); await sleep(300); await page.click('#profileConfirm'); await sleep(1500);
   const now = await page.evaluate(() => state.activeProfileId);
   const file = readEnc('connections.dat');
   check('removing the copy removes its links and keeps the others', now !== C && !file.some((x) => x.profileId === C) && file.filter((x) => x.profileId === A).length === 2 && file.filter((x) => x.profileId === B).length === 1, JSON.stringify(file.map((x) => x.profileId === A ? 'A' : x.profileId === B ? 'B' : x.profileId === C ? 'C' : '?')));

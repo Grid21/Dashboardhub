@@ -16,7 +16,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.click('#settingsBtn'); await sleep(300);
   check('Settings menu opens with the tray option, off by default', await page.evaluate(() => !document.getElementById('profilesMenu').classList.contains('hidden') && !document.getElementById('trayCheck').checked && !!document.getElementById('backupBtn') && !!document.getElementById('profileChoices')));
   // turn it on
-  await page.click('#trayCheck'); await sleep(600);
+  await page.evaluate(() => document.getElementById('trayCheck').click()); await sleep(600);
   const on = await page.evaluate(() => document.getElementById('trayCheck').checked);
   const msg = await page.evaluate(() => document.getElementById('settingsMsg').textContent);
   console.log('  (tray available on this test machine: ' + on + ' — ' + msg.slice(0, 90) + ')');
@@ -30,11 +30,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     w = await win();
     check('clicking the tray icon shows the window again', w && w.visible === true, JSON.stringify(w));
     // turn off: X closes normally
-    await page.click('#trayCheck'); await sleep(500);
+    await page.evaluate(() => document.getElementById('trayCheck').click()); await sleep(500);
     check('turning it off removes the tray icon', await app.evaluate((a) => !a.app.hubTray));
     check('off is saved', JSON.parse(fs.readFileSync(path.join(ud, 'settings.json'), 'utf8')).closeToTray === false);
     // on again, then restart the app: tray comes back by itself
-    await page.click('#trayCheck'); await sleep(500);
+    await page.evaluate(() => document.getElementById('trayCheck').click()); await sleep(500);
     await app.close(); app = await launch(); page = await app.firstWindow(); await page.waitForSelector('#settingsBtn'); await sleep(500);
     check('after a restart the tray icon is back', await app.evaluate((a) => !!a.app.hubTray));
     // Quit from the tray menu really quits

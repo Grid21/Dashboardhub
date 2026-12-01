@@ -2,6 +2,60 @@
 
 All notable changes to Dashboard Hub. Newest first.
 
+## 1.51.0
+- **New "Packets" button on the Network Map (Desktop).** Watches the network traffic this computer can see, using the free command-line part of Wireshark (tshark) when Wireshark is installed. Pick a network connection, optionally add an "only capture" filter (for example `host 192.168.1.20`) and an "only show" filter (for example `dns`), choose how long (30 seconds to 10 minutes) and press Start. A live, colour-coded table shows packets as they arrive. A second tab, "Who talks most", ranks addresses (with the names from your map) by data, and lists the kinds of traffic. "Copy as text" copies the table. Without Wireshark it says so and tells you where to get it. Secure (HTTPS) traffic stays scrambled: you see who talks to whom, not what is said.
+- Safe by design: filters are passed to tshark as separate arguments (never through a shell) and only plain filter characters are allowed; only one watch at a time; it stops by itself when the time is up (or at 50,000 packets), and when the app closes.
+- Fixed: in the Latency window the "Add a machine" menu was rebuilt every 2 seconds, so it could close while you were choosing. Only the graphs refresh now.
+- Tested with a made-up tshark program and simulated packets; not with real Wireshark or real traffic. On Linux, Wireshark must be set up so normal users may capture; on Windows it needs Npcap (installed with Wireshark).
+
+## 1.50.0
+- **Latency graphs on the Network Map (Desktop).** A new "Latency" button opens live ping graphs for your router, the internet (1.1.1.1) and any machines you add. Each shows the current delay, a line of roughly the last 5 minutes, best / average / worst, and the percentage of lost replies, with a "steady / a little shaky / unstable / not answering" verdict. Lost replies are marked in red on the graph. Machines that ignore ping are timed with a quick connection to a common port. Pinging only happens while the window is open, and only your own network addresses plus three well-known public ones are allowed.
+- Fixed: the Bandwidth and Latency windows were dark with dark text in the light theme; they now follow the theme. The pressed Bandwidth button text is readable too.
+- Tested with simulated answers, not real network equipment. Coming next: a "Packets" tab that uses Wireshark's tshark when it is installed.
+
+## 1.49.0
+- **New machines in the container are placed next to their group.** A machine you add by hand with a group name now lands beside that group on the map (on a free spot). A newly discovered machine goes next to the grouped machine with the closest address (within 16 addresses); if there is none, it goes on the outer spiral as before.
+- Container only; the Desktop is unchanged. Tested with simulated machines.
+
+## 1.48.0
+- **The container's 3D map now looks like the Desktop's.** Every machine gets a floating name card above it (name, address, and kind such as Windows or Linux) in the Desktop's style. The cards grow and shrink as you zoom, and clicking a card selects the machine. Nothing is hidden any more.
+- **Colours by kind** (router, Windows, Linux, Apple, Android, smart device, console, printer, network device, switch) match the Desktop, on both the 3D and the 2D map. The Desktop now also sends each machine's kind, including a kind you set by hand.
+- Tested with simulated machines only. Offline machines are still left off the map.
+
+## 1.47.0
+- **"Remember me on this device" on the browser / container sign-in page.** Tick it and you stay signed in for 30 days (otherwise 12 hours), even after the container or the program restarts. Only a fingerprint of the sign-in is stored, never the sign-in itself. Signing out, changing the access code or "Sign everyone out" forgets all remembered devices. At most 20 devices are remembered.
+- **Sort the Devices list and the Uptime list**: Alphabetical (A-Z / Z-A) or Numerical by address (low-high / high-low), next to the default order. Your choice is remembered in the browser.
+- Applies to the container and to the Desktop "Phone and browser access" page (same page). Tested with simulated devices only.
+- Coming next: the container 3D map gets the Desktop look (floating names and addresses, type colours).
+
+## 1.46.0
+- **Settings menu is shorter, with flyout sub-menus.** The long list is now grouped: **Profile actions** (new, duplicate, rename, lock, remove), **More tools** (server management, password manager, network boot, update file tools), **Startup & window** (keep running in the background, start with the computer, out of sight, graphics card) and **Behaviour & updates** (blinking lines, panel reloading and sleeping, update checks). They open beside the menu when you point at them or click them; Escape closes just the flyout; clicking elsewhere closes everything. Remote servers, Phone and browser access, Security settings, Backup and Colours stay in the main menu.
+- **The menu scrolls** instead of running off the bottom of a short window.
+- Nothing was removed or renamed; every option does what it did before. Works in all colour themes including Tron.
+
+## 1.45.0
+- **New: start Dashboard Hub when the computer starts.** Settings menu has two new options: **Start Dashboard Hub when this computer starts**, and under it **Start out of sight (tray icon only)** (the window stays hidden and only the tray icon shows; click it to open the window; this also turns on "keep running in the background"). On Windows and macOS it uses the system's own start-up list; on Linux it adds a launcher to `~/.config/autostart`. The program re-registers itself on each start so an update or moving the file does not break it. A restart from inside the app never starts out of sight.
+- Only the installed program (or the AppImage / portable .exe) can register itself; a copy run from the source folder says so instead of registering the wrong file.
+- Honest note: the Linux launcher was tested for real; the Windows and macOS start-up lists could not be tested on this test machine, so please tick it once on Windows, restart the computer, and tell me if it did not open.
+
+## 1.44.0
+- **Much better "Help me identify this": it now asks the device itself, and fills in the blanks automatically.** When you open the help on a machine, Dashboard Hub asks that one machine (inside your own network, no internet, nothing paid) the questions devices actually answer: Bonjour/mDNS (Chromecast, Apple TV, HomeKit, printers, ESPHome...), UPnP descriptions (smart TVs, media players, routers), SNMP (printers, switches, routers), its web page (title, login name, server, security certificate), a Shelly or Tasmota plug's own status page, and the greeting on SSH/FTP/Telnet/camera ports. It turns the answers into a **brand, model, name, kind of device and web address** and fills those in on the machine **only where they were blank** (anything you typed is never changed). The evidence is listed in plain words so you can judge it, and "Ask again" repeats it.
+- **New "Identify unknowns" button on the Map tab** does the same for every online machine that has no brand or model, three at a time, with progress and a Stop button.
+- Honest limits: phones, tablets and many tiny gadgets stay completely silent on purpose, so they still cannot be identified this way (the older clues, web search, online maker lookup and unplug test remain for those). Tested with fake printers, TVs, Apple TVs, Shelly/Tasmota plugs and a silent device on this computer, not with real hardware.
+
+## 1.43.2
+- **Removed the "Ask an AI" part of Help me identify this** (added in 1.43.0), because AI services cost money and Dashboard Hub stays free. The rest of the identify help (clues, web search, free online maker lookup, unplug test) is unchanged. If you saved an AI key in 1.43.0 or 1.43.1, it is deleted from this computer when this version starts.
+
+## 1.43.1
+- **Fix: tick boxes in Remote servers > Devices > "Copy this computer's map to the server" were stretched across the window** (box far from its words, and the new automatic-sending text squeezed into a thin column). They are small again and sit right next to their words. A new check measures this.
+
+## 1.43.0
+- **"Help me identify this" can now ask an AI.** Under the identify help there is a new **Ask an AI (optional)** part. You choose ChatGPT (OpenAI), Perplexity (which searches the web, best for obscure gadgets) or Claude (Anthropic), paste **your own key** from that service once, and tick that you agree. After that, **Ask the AI** sends the clues and shows its best guess, the kind of device, how sure it is, why, how to check it, and (Perplexity) which sites it looked at, with one-click "Use as brand / model".
+  - It is not secret or automatic: nothing is sent until you press Ask, and **What will be sent** shows the exact text first. The IP address and the full MAC address are never sent (only the first 3 bytes, which identify the chip maker).
+  - The key is stored encrypted on this computer (if this computer cannot encrypt, it is kept only until Dashboard Hub closes and it says so). **Remove key** deletes it.
+  - You pay the AI service directly (well under a cent per question). A ChatGPT or Perplexity chat login does not work for this; it needs an API key from their developer pages. AI answers can be wrong, and the pane says so.
+  - Tested with a fake service standing in for the real ones; the real services were not contacted, and model names (gpt-4o-mini, sonar, claude-haiku-5-5) can be changed in the Model box if a service renames them.
+
 ## 1.42.0
 - **Docker server keeps your Desktop layout automatically.** In Remote servers > Devices > "Copy this computer's map to the server" there is a new tick box, **Keep this server up to date automatically** (off by default, set per server). When on, Desktop sends names, groups, places, details, cables and ignored machines to the server about 20 seconds after you change the map, when Dashboard Hub starts, and every few minutes if a send failed. The server keeps what it was sent, so when you take Desktop on the go the server still shows your layout. Safety: nothing is sent when this computer's map is for a different network than the server's (the machines must match), so a trip to another network cannot scramble the server's map. Turning the box on sends once right away, and the line under it says when the last send happened.
 - **Docker browser page: offline machines are no longer drawn on the map** (2D and 3D). Only online machines show. The Devices list and Uptime still list them, and they come back on the map as soon as they are online again.

@@ -3,8 +3,8 @@
   "format": 1,
   "stubApi": 2,
   "version": "1.65.3",
-  "created": "2026-12-19T22:16:35.268Z",
-  "notes": "Complete Dashboard Hub 1.65.3. This update contains the whole app, so it also brings in everything from earlier versions. New in 1.65.3: your ASUS router no longer gets a login entry every few seconds (it now signs in once and reuses it). Recently added: Share Watch can offer shares found by Desktop (1.65.0); the Docker log can never fill your disk (1.65.1); Share Watch logs far less and offers 2, 3, 4, 10 and 30 minute checks (1.65.2); better UEFI PXE boot and a Copy report button (1.64.0).",
+  "created": "2026-12-19T22:18:05.705Z",
+  "notes": "Complete Dashboard Hub 1.65.3. This update contains the whole app, so it also brings in everything from earlier versions. New in 1.65.3: fewer repeated sign-ins to your network devices (it now signs in once and reuses it). Recently added: Share Watch can offer shares found by Desktop (1.65.0); the Docker log can never fill your disk (1.65.1); Share Watch logs far less and offers 2, 3, 4, 10 and 30 minute checks (1.65.2); better UEFI PXE boot and a Copy report button (1.64.0).",
   "files": {
     "about-ui.js": {
       "sha256": "8f8ff50abc9729a165fc6b67fd71b51adab6296d2f59801cd46b086078cdeb31",
